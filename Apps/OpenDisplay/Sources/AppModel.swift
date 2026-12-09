@@ -3859,7 +3859,7 @@ final class AppModel: ObservableObject {
                 }
                 rescuedID = id
             } catch {
-                Self.err("built-in rescue (\(scope)) rejected: \(error)")
+                logDisplayEvent("rescue:builtInProbe rejected (\(scope)): \(error)")
                 continue
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)  // let the window server settle
