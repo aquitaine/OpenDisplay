@@ -9,7 +9,7 @@
 Some HDMI/DisplayPort audio endpoints do not expose an adjustable system volume
 to macOS. On the reported HDMI monitor, audio consequently plays at full level
 and the normal volume keys cannot attenuate it. DDC volume is not available on
-every monitor. Add an explicit, session-only software volume option under
+every monitor. Add an explicitly enabled software volume option under
 Settings → Health & Recovery → Media keys.
 
 Select the monitor in macOS Sound Output, then enable the option. The slider and
@@ -30,8 +30,7 @@ matching input/output layouts and sample rates is supported.
 
 The feature uses public APIs on macOS 14.2 or later; availability checks retain
 the app's existing macOS deployment target. It is included in both build flavors.
-No persistent feature enablement, provider interface or serialized schema changes
-are introduced. The separate speaker-fallback preference uses UserDefaults.
+The enablement, selected audio UID and gain are persisted in UserDefaults; provider interfaces and serialized schemas are unchanged.
 
 ## Threat and recovery review requested
 
@@ -48,7 +47,7 @@ are introduced. The separate speaker-fallback preference uses UserDefaults.
   rebuilds processing after a settling interval, retaining gain and mute. Retry
   backoff is bounded. Each volume key/slider action checks the route and can
   re-arm exhausted retries without resetting gain or mute. Software volume must
-  be re-enabled after app relaunch.
+  resume after app relaunch when the same monitor is selected as output.
 - Optional speaker fallback selects a verified built-in speaker endpoint only
   when the missing monitor remains the default or no default exists. A working
   headphone, USB or Bluetooth route is preserved. Reconnection preserves the currently selected output; monitor processing resumes
@@ -144,3 +143,9 @@ pending selection. Multiple simultaneous arrivals require the previously used
 monitor to disambiguate. Logical-off recovery retains its silent-priming path.
 Tests cover delayed fallback, manual headphones, ambiguous arrivals and successful
 selection. Physical hardware testing remains required.
+
+Revision 10 remembers explicit software-volume consent, the audio-device UID and
+gain across launches. Processing starts only after the same monitor is the default
+output. Turning the option off clears stored consent; a missing or invalid saved
+gain defaults to silence rather than full volume. Hardware reconnect and restart
+behavior need verification on the actual monitor.

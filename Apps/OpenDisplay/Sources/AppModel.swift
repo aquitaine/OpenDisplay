@@ -3410,6 +3410,7 @@ final class AppModel: ObservableObject {
     private func reconnectOffline(_ offline: OfflineDisplay, forgettingIntent: Bool) async -> Bool {
         busy = true
         defer { busy = false }
+        let originalAudio = AudioOutputInfo.currentDefaultOutput()
         if forgettingIntent { stampReconnectFailure(nil, for: offline) }  // a fresh attempt
         do {
             try await lifecycle.reconnect(offline.reconnectID, deadline: Date().addingTimeInterval(10))
@@ -3440,8 +3441,37 @@ final class AppModel: ObservableObject {
         managedOffline.removeAll { $0.recordID == offline.recordID }
         persistManagedOffline()
         await monitorAudio.logicalDisplayReconnected(displayID: offline.recordID.rawValue)
+        await selectReconnectedDisplayAudio(offline, priorOutput: originalAudio)
         logDisplayEvent("reconnect:lit \(offline.name)")
         return true
+    }
+
+    /// An explicit on command requests this display's sound, unless the listener has
+    /// chosen headphones or changes the output while the audio endpoint is appearing.
+    private func selectReconnectedDisplayAudio(_ offline: OfflineDisplay,
+                                                 priorOutput: AudioOutputInfo.Snapshot?) async {
+        guard offline.displayClass != .builtIn, let priorOutput else { return }
+        let speakers = AudioOutputInfo.builtInSpeakers()
+        guard priorOutput.transport == .hdmi || priorOutput.transport == .displayPort ||
+              (speakers != nil && priorOutput.id == speakers) else { return }
+        for _ in 0..<30 {
+            guard let current = AudioOutputInfo.currentDefaultOutput() else { return }
+            // logicalDisplayReconnected may already have selected the desired display.
+            if audioOutputDisplayID() == offline.recordID { return }
+            guard current.uid == priorOutput.uid else { return }
+            guard displays.contains(where: { $0.recordID == offline.recordID && $0.isActive }) else { return }
+            let names = Dictionary(uniqueKeysWithValues: displays.map { ($0.recordID, osDisplayName(for: $0)) })
+            let candidates = AudioOutputInfo.devices().compactMap { AudioOutputInfo.snapshot($0) }.filter {
+                AudioOutputDisplayMatcher.match(deviceName: $0.name, transport: $0.transport,
+                    displays: displays, names: names) == offline.recordID
+            }
+            // Ambiguous endpoint names must not direct sound to an arbitrary monitor.
+            if candidates.count == 1 {
+                guard AudioOutputInfo.currentDefaultOutput()?.uid == priorOutput.uid else { return }
+                if AudioOutputInfo.selectOutput(candidates[0].id) { return }
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
     }
 
     /// Watches the topology until the display is really lit, per `ReconnectVerification`: a patient

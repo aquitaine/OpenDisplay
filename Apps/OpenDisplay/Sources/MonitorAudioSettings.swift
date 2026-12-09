@@ -9,7 +9,7 @@ struct MonitorAudioSettings: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Software volume for HDMI/DisplayPort audio", isOn: Binding(
                 get: { controller.enabled }, set: { model.setSoftwareMonitorAudioEnabled($0) }))
-            Text("Some HDMI/DisplayPort outputs do not expose an adjustable volume to macOS, so audio can play at full level. This option adds software volume control for stereo monitor audio on macOS 14.2 or later. Enable it for each listening session. The same monitor resumes after reconnect with its previous volume and mute. macOS requests System Audio Recording permission; audio is processed locally and never saved or uploaded.")
+            Text("Some HDMI/DisplayPort outputs do not expose an adjustable volume to macOS, so audio can play at full level. This option adds software volume control for stereo monitor audio on macOS 14.2 or later. Your choice and volume are remembered. The same monitor resumes after reconnect when selected as the sound output. macOS requests System Audio Recording permission; audio is processed locally and never saved or uploaded.")
                 .font(.caption).foregroundStyle(.secondary)
             if controller.enabled {
                 HStack {

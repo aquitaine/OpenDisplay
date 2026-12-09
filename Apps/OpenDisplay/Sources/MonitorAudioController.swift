@@ -65,6 +65,10 @@ final class MonitorAudioController: ObservableObject {
     @Published var fallbackEnabled = UserDefaults.standard.bool(forKey: "MonitorAudioSpeakerFallback") {
         didSet { UserDefaults.standard.set(fallbackEnabled, forKey: "MonitorAudioSpeakerFallback") }
     }
+    private let enabledKey = "MonitorAudioEnabled"
+    private let deviceKey = "MonitorAudioDeviceUID"
+    private let levelKey = "MonitorAudioLevel"
+    private var restoredUID: String?
     private var reconnectRequested = false
     private var reconnecting = false
     private var reconnectRetryAt: TimeInterval = 0
@@ -88,6 +92,14 @@ final class MonitorAudioController: ObservableObject {
     private var speakerReturnDeadline: TimeInterval?
 
     init() {
+        if UserDefaults.standard.bool(forKey: enabledKey),
+           let uid = UserDefaults.standard.string(forKey: deviceKey), !uid.isEmpty {
+            restoredUID = uid
+            enabled = true
+            let savedLevel = UserDefaults.standard.object(forKey: levelKey) as? Float ?? 0
+            level = savedLevel.isFinite ? min(1, max(0, savedLevel)) : 0
+            status = "Waiting for the previously selected monitor to resume software volume."
+        }
         previousMonitorUIDs = Set(AudioOutputInfo.devices().compactMap { AudioOutputInfo.snapshot($0) }
             .filter { $0.transport == .hdmi || $0.transport == .displayPort }.map(\.uid))
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -115,6 +127,11 @@ final class MonitorAudioController: ObservableObject {
     }
 
     func setEnabled(_ value: Bool) {
+        if !value {
+            UserDefaults.standard.set(false, forKey: enabledKey)
+            UserDefaults.standard.removeObject(forKey: deviceKey)
+            restoredUID = nil
+        }
         stop()
         guard processor == nil else {
             status = "Core Audio could not stop the previous session. Quit and reopen OpenDisplay before retrying."
@@ -136,6 +153,10 @@ final class MonitorAudioController: ObservableObject {
             level = 1
             priorMuteLevel = 1
             enabled = true
+            UserDefaults.standard.set(true, forKey: enabledKey)
+            UserDefaults.standard.set(output.uid, forKey: deviceKey)
+            UserDefaults.standard.set(level, forKey: levelKey)
+            restoredUID = output.uid
             active = true
             managedWasAvailable = true
             startedAt = ProcessInfo.processInfo.systemUptime
@@ -275,6 +296,7 @@ final class MonitorAudioController: ObservableObject {
     func setLevel(_ value: Float) {
         guard enabled, value.isFinite else { return }
         level = min(1, max(0, value))
+        UserDefaults.standard.set(level, forKey: levelKey)
         processor?.setGain(level)
         // Sliders and keys share recovery, including after the automatic retry budget is exhausted.
         checkRoute(userInitiated: true)
@@ -333,6 +355,10 @@ final class MonitorAudioController: ObservableObject {
                 Task { @MainActor [weak self] in await self?.logicalDisplayReconnected(displayID: id) }
             }
             return
+        }
+        if enabled, selected == nil, let uid = restoredUID,
+           let restored = monitors.first(where: { $0.uid == uid }) {
+            selected = restored
         }
         guard enabled, let selected else { return }
         let now = ProcessInfo.processInfo.systemUptime
