@@ -50,6 +50,18 @@ public struct ExperimentalLifecycleProvider: LifecycleProvider {
 
     /// `forAppOnly`: the enable/disable reverts when this process exits.
     private static let optionAppOnly: Int32 = 0
+    /// `forSession`: the change outlives this process (until logout). Used only to turn the
+    /// built-in back ON in an emergency, where outliving the app is the point.
+    private static let optionSession: Int32 = 1
+
+    /// How long a built-in rescue's commit lasts.
+    public enum RescueScope: Sendable {
+        /// Reverts if OpenDisplay exits, like every other change this provider makes.
+        case appOnly
+        /// Survives OpenDisplay exiting. The escalation when an app-only enable left the panel dark,
+        /// typically because the disable belonged to another process's transaction.
+        case session
+    }
 
     public init() {
         let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
@@ -99,17 +111,44 @@ public struct ExperimentalLifecycleProvider: LifecycleProvider {
         }
     }
 
+    /// Last-resort rescue (issue #37): finds the built-in panel by raw display id and re-enables
+    /// it, with no registry, UUID or display-list lookup in the way.
+    ///
+    /// A logically disabled built-in is missing from every CG display list and its UUID stops
+    /// resolving, but `CGDisplayIsBuiltin` still answers for its raw id. `remembered` ids (the
+    /// ledger's) are tried before the scan. Returns the id it re-enabled, or nil when no built-in
+    /// panel answered (a desktop Mac). Throws when SkyLight rejects the transaction.
+    @discardableResult
+    public func reenableBuiltIn(remembered: [CGDirectDisplayID] = [],
+                                scope: RescueScope = .appOnly) throws -> CGDirectDisplayID? {
+        guard let id = BuiltInDisplayProbe.find(remembered: remembered,
+                                                isBuiltIn: {
+            BuiltInDisplayProbe.isRealBuiltIn(isBuiltinAnswer: Int32(CGDisplayIsBuiltin($0)),
+                                              vendorNumber: CGDisplayVendorNumber($0))
+        }) else {
+            return nil
+        }
+        try setEnabled(displayID: id, enabled: true,
+                       option: scope == .session ? Self.optionSession : Self.optionAppOnly)
+        return id
+    }
+
     // MARK: - Private
 
     /// Runs one SkyLight display-config transaction that sets `target`'s enabled flag.
     /// `enabled == false` is a true logical disconnect (the display leaves the active arrangement);
     /// `true` restores it.
     private func setEnabled(_ target: DisplayRecordID, enabled: Bool) throws {
-        guard let beginConfig, let configureEnabled, let completeConfig else {
-            throw ProviderFailure.unsupported(reason: [.osVersion])
-        }
         guard let displayID = Self.displayID(for: target) else {
             throw ProviderFailure.ambiguous(candidates: [])
+        }
+        try setEnabled(displayID: displayID, enabled: enabled, option: Self.optionAppOnly)
+    }
+
+    /// The transaction itself, by raw id.
+    private func setEnabled(displayID: CGDirectDisplayID, enabled: Bool, option: Int32) throws {
+        guard let beginConfig, let configureEnabled, let completeConfig else {
+            throw ProviderFailure.unsupported(reason: [.osVersion])
         }
 
         var config: OpaquePointer?
@@ -122,7 +161,7 @@ public struct ExperimentalLifecycleProvider: LifecycleProvider {
             _ = cancelConfig?(config)  // best-effort: discard + free the aborted transaction
             throw ProviderFailure.osRejected(code: Int(configureStatus))
         }
-        let completeStatus = completeConfig(config, Self.optionAppOnly)
+        let completeStatus = completeConfig(config, option)
         guard completeStatus == 0 else {
             throw ProviderFailure.osRejected(code: Int(completeStatus))
         }

@@ -145,7 +145,8 @@ public enum WakeConvergencePolicy {
         case waitForWakingDisplay(TimeInterval)
         /// Nothing is lit and nothing is coming. Bring this display back, now.
         case restore(ManagedOfflineDisplay)
-        /// Nothing is lit and the ledger has nothing left to bring back.
+        /// Nothing is lit, nothing is coming, and the ledger has nothing left to bring back. The
+        /// app's answer is to find the built-in by raw id and re-enable it (issue #37).
         case stranded
     }
 
@@ -164,11 +165,14 @@ public enum WakeConvergencePolicy {
     /// on if neither.
     public static func surfaceDecision(_ context: Context) -> SurfaceDecision {
         guard visibleSurfaces(in: context.observations).isEmpty else { return .satisfied }
-        guard let fallback = fallbackSurface(in: context.managedOffline) else { return .stranded }
         let darkFor = context.now.timeIntervalSince(context.darkSince ?? context.now)
         let remaining = context.recoveryDeadline - darkFor
-        guard remaining > 0, isDisplayOnItsWayBack(context) else { return .restore(fallback) }
-        return .waitForWakingDisplay(min(context.recheckStep, remaining))
+        if remaining > 0, isDisplayOnItsWayBack(context) {
+            return .waitForWakingDisplay(min(context.recheckStep, remaining))
+        }
+        // Same wait either way: `.stranded` now acts (it probes for the built-in), so it must not
+        // fire into a wake any sooner than a ledger restore would.
+        return fallbackSurface(in: context.managedOffline).map { .restore($0) } ?? .stranded
     }
 
     /// The display to light when nothing else will: the built-in first (it is attached to the
@@ -307,6 +311,9 @@ public enum WakeConvergencePolicy {
     /// Command recorded when the net escalates to the public permanent-configuration restore
     /// because the fallback it lit still produced no visible surface.
     public static let netEscalateAuditCommand = "netEscalate"
+    /// Command recorded when the net, with nothing else left, finds the built-in by probing raw
+    /// display ids and re-enables it directly (issue #37).
+    public static let netProbeBuiltInAuditCommand = "netProbeBuiltIn"
 
     /// The audit entry for one re-assert attempt (rule 2). Every one of these writes goes into the
     /// same trail the CLI and App Intents report to; the distinct actor/command pair is what lets
@@ -329,6 +336,14 @@ public enum WakeConvergencePolicy {
     public static func netEscalateAudit(at now: Date) -> AuditEntry {
         AuditEntry(timestamp: now, actor: .wakeConvergence, command: netEscalateAuditCommand,
                    transactionId: "txn_\(netEscalateAuditCommand)", status: "attempted", targets: [])
+    }
+
+    /// The audit entry for the raw-id built-in rescue. `displayID` is nil when no built-in panel
+    /// answered the probe, which is recorded as a failure with no target.
+    public static func netProbeBuiltInAudit(displayID: UInt32?, committed: Bool,
+                                            at now: Date) -> AuditEntry {
+        entry(command: netProbeBuiltInAuditCommand, committed: committed && displayID != nil,
+              targets: displayID.map { ["cgid:\($0)"] } ?? [], at: now)
     }
 
     private static func entry(command: String, committed: Bool, targets: [String],

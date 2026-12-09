@@ -131,6 +131,31 @@ final class WakeConvergencePolicyTests: XCTestCase {
         XCTAssertEqual(WakeConvergencePolicy.surfaceDecision(context([phantom])), .stranded)
     }
 
+    /// Issue #37: `.stranded` now acts (the app probes for the built-in by raw id), so it waits out
+    /// a wake exactly like a ledger restore would rather than firing into it.
+    func testStrandedWaitsOutAWakeLikeARestore() {
+        let decision = WakeConvergencePolicy.surfaceDecision(context([phantom], wokeSecondsAgo: 1))
+        guard case .waitForWakingDisplay = decision else {
+            return XCTFail("expected a wait inside the wake window, got \(decision)")
+        }
+    }
+
+    func testStrandedFiresOnceTheDeadlinePasses() {
+        let decision = WakeConvergencePolicy.surfaceDecision(
+            context([phantom], wokeSecondsAgo: 1,
+                    darkForSeconds: WakeConvergencePolicy.defaultRecoveryDeadline + 1))
+        XCTAssertEqual(decision, .stranded)
+    }
+
+    func testTheProbeAuditNamesTheIdItLit() {
+        let lit = WakeConvergencePolicy.netProbeBuiltInAudit(displayID: 3, committed: true, at: epoch)
+        XCTAssertEqual(lit.status, "committed")
+        XCTAssertEqual(lit.targets, ["cgid:3"])
+        let none = WakeConvergencePolicy.netProbeBuiltInAudit(displayID: nil, committed: true, at: epoch)
+        XCTAssertEqual(none.status, "failed")
+        XCTAssertEqual(none.targets, [])
+    }
+
     // MARK: - Rule 2: forgetting a ledger entry, or not
 
     func testADisplayReEnabledElsewhereIsForgotten() {

@@ -209,6 +209,12 @@ final class AppModel: ObservableObject {
     private var brightnessMax: [DisplayRecordID: Int] = [:]
     private var ddcTarget: [DisplayRecordID: Int] = [:]
     private var ddcWriters: [DisplayRecordID: Task<Void, Never>] = [:]
+    /// Issue #51: the running hardware re-read, whether another was asked for meanwhile, and the
+    /// listener that asks on the CLI's behalf.
+    private var brightnessSyncTask: Task<Void, Never>?
+    private var brightnessSyncRequested = false
+    private var externalBrightnessObserver: Task<Void, Never>?
+    private var externalBrightnessSettle: Task<Void, Never>?
     private struct DDCControlKey: Hashable { let id: DisplayRecordID; let vcp: UInt8 }
     private var ddcControlMax: [DDCControlKey: Int] = [:]
     private var ddcControlTarget: [DDCControlKey: Int] = [:]
@@ -403,6 +409,9 @@ final class AppModel: ObservableObject {
         registerHotkeys()
         observeSleepAndWake()  // re-assert what the user turned off once macOS has woken the desk
         observeSessionSwitching()  // Issue #50: stand down while another user has the console
+        #if !PUBLIC_API_ONLY
+        observeExternalBrightnessChanges()  // Issue #51: the CLI and Shortcuts write past this model
+        #endif
         reconcileMediaKeyTap()  // Batch-3 #3: arm the media-key tap if enabled + Accessibility granted
         reconcileXDRPowerAutomation()  // Issue #35: watch power only if an XDR battery rule is armed
         if settings.displayNotificationsEnabled { NotificationDelivery.requestAuthorization() }  // Batch-2 #5
@@ -1309,6 +1318,80 @@ final class AppModel: ObservableObject {
         brightnessMethod[id] = .software
         brightness[id] = softwareDim[id] ?? 1.0
     }
+
+    /// Re-reads the level of every display whose hardware route is already known, so a change made
+    /// outside the app (CLI, Shortcuts, the monitor's own buttons) shows up (issue #51). Runs each
+    /// time the pop-out opens and when `ExternalBrightnessChange` arrives.
+    ///
+    /// Not `refreshBrightness`: that RESOLVES the route, so one flaky DDC read would demote a healthy
+    /// display to software gamma — too high a price for something this frequent. Here a failed read
+    /// keeps what we had. Requests arriving mid-pass fold into one more pass.
+    func syncBrightnessFromHardware() {
+        #if !PUBLIC_API_ONLY
+        brightnessSyncRequested = true
+        guard brightnessSyncTask == nil else { return }
+        brightnessSyncTask = Task { [weak self] in
+            while let self, self.brightnessSyncRequested {
+                self.brightnessSyncRequested = false
+                for observation in self.displays where observation.isActive {
+                    await self.syncBrightnessFromHardware(for: observation)
+                }
+            }
+            self?.brightnessSyncTask = nil
+        }
+        #endif
+    }
+
+    #if !PUBLIC_API_ONLY
+    private func syncBrightnessFromHardware(for observation: DisplayObservation) async {
+        let id = observation.recordID
+        // Reading a monitor is bus traffic: not ours to make while another user has the console.
+        guard sessionGate.permitsAutomaticDisplayActions, let cgID = observation.cgDisplayID,
+              let method = brightnessMethod[id], !brightnessWriteInFlight(id) else { return }
+        let before = brightness[id]
+        let level: Float?
+        switch method {
+        case .native:
+            let control = brightnessControl
+            level = await Task.detached(priority: .userInitiated) { control.brightness(for: cgID) }.value
+        case .hardware:
+            let reading = await ddcController(for: observation)?.read(vcp: ExternalDisplayDDC.Feature.brightness.rawValue)
+            level = reading.flatMap { $0.max > 0 ? Float($0.current) / Float($0.max) : nil }
+        case .software:
+            level = nil  // gamma is ours alone; nothing on the panel to read
+        }
+        // The user (or adaptive/group sync) moved it while we were reading: theirs is newer.
+        guard let level, brightness[id] == before, brightnessMethod[id] == method,
+              !brightnessWriteInFlight(id),
+              displays.contains(where: { $0.recordID == id && $0.cgDisplayID == cgID && $0.isActive })
+        else { return }
+        if level != before { brightness[id] = level }
+    }
+
+    private func brightnessWriteInFlight(_ id: DisplayRecordID) -> Bool {
+        ddcWriters[id] != nil || nativeWriters[id] != nil
+    }
+
+    private func observeExternalBrightnessChanges() {
+        guard externalBrightnessObserver == nil else { return }
+        externalBrightnessObserver = Task { [weak self] in
+            let name = Notification.Name(ExternalBrightnessChange.notificationName)
+            // Mapped to Void: `Notification` isn't Sendable, and there is no payload to carry.
+            for await _ in DistributedNotificationCenter.default().notifications(named: name).map({ _ in () }) {
+                guard let self else { return }
+                // Panels apply a Set-VCP asynchronously, so an immediate read can return the old
+                // value. Debounced, so a scripted fade costs one read when it ends rather than a
+                // read between each of its writes on the shared bus.
+                self.externalBrightnessSettle?.cancel()
+                self.externalBrightnessSettle = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: Self.continuousSettleNanos)
+                    guard !Task.isCancelled else { return }
+                    self?.syncBrightnessFromHardware()
+                }
+            }
+        }
+    }
+    #endif
 
     /// Apple's PNP vendor id ("APP") as `CGDisplayVendorNumber` reports it.
     private static let appleDisplayVendorID: UInt32 = 0x610
@@ -3693,8 +3776,12 @@ final class AppModel: ObservableObject {
             // The full per-display + gamma dump only where it is worth reading — being stranded is
             // what made this class of bug diagnosable in the first place.
             Self.err(Self.diagnosticState(displays: displays, busy: busy, managedOffline: managedOffline))
-            Self.err("ACTIVE-SURFACE GUARD: 0 active displays but NOTHING to restore — stranded!")
+            Self.err("ACTIVE-SURFACE GUARD: 0 active displays and nothing in the ledger — probing for the built-in")
             #endif
+            // Issue #37: an empty ledger is not proof there is nothing to light. The built-in can be
+            // logically off with no record of it (turned off by another process, or a ledger that
+            // never got the entry), and then it is invisible to every display list.
+            await rescueBuiltInByProbe()
         case .restore(let fallback):
             activeSurfaceRecheck.cancel()
             #if DEBUG
@@ -3739,6 +3826,52 @@ final class AppModel: ObservableObject {
         CoreGraphicsProvider.restorePermanentConfiguration()
         try? await Task.sleep(nanoseconds: 1_500_000_000)  // let the window server settle
         await refresh()
+        // The public restore cannot undo a SkyLight disable, so a Mac that is still dark gets the
+        // raw-id built-in rescue too.
+        if WakeConvergencePolicy.visibleSurfaces(in: displays).isEmpty {
+            await rescueBuiltInByProbe()
+        }
+    }
+
+    /// The safety net's last resort (issue #37): find the built-in panel by raw display id and
+    /// re-enable it directly.
+    ///
+    /// Every other path resolves the built-in through something that fails in exactly this state:
+    /// a logically disabled panel is missing from the CG display lists and its UUID stops
+    /// resolving, and the ledger's cached id is only there if this app recorded the disable.
+    /// `CGDisplayIsBuiltin` still answers for the raw id, so the ledger's ids are tried first and
+    /// then the small range macOS hands out. First as an app-only commit like every other write;
+    /// if the panel is still dark (a disable owned by another process's transaction), once more
+    /// as a session commit, which that transaction cannot outlast. Returns whether a screen is lit.
+    @discardableResult
+    private func rescueBuiltInByProbe() async -> Bool {
+        #if PUBLIC_API_ONLY
+        // The public build turns displays "off" by mirroring, which never hides the built-in.
+        return false
+        #else
+        let remembered = managedOffline.filter { $0.displayClass == .builtIn }.map(\.cgID)
+        let provider = ExperimentalLifecycleProvider()
+        var rescuedID: CGDirectDisplayID?
+        for scope in [ExperimentalLifecycleProvider.RescueScope.appOnly, .session] {
+            do {
+                guard let id = try provider.reenableBuiltIn(remembered: remembered, scope: scope) else {
+                    break  // no built-in panel answered: a desktop Mac; nothing here can help
+                }
+                rescuedID = id
+            } catch {
+                Self.err("built-in rescue (\(scope)) rejected: \(error)")
+                continue
+            }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)  // let the window server settle
+            await refresh()
+            if !WakeConvergencePolicy.visibleSurfaces(in: displays).isEmpty { break }
+        }
+        let lit = !WakeConvergencePolicy.visibleSurfaces(in: displays).isEmpty
+        await appendAudit(WakeConvergencePolicy.netProbeBuiltInAudit(
+            displayID: rescuedID, committed: lit, at: Date()))
+        logDisplayEvent("rescue:builtInProbe \(rescuedID.map { "cgid:\($0)" } ?? "none") \(lit ? "lit" : "dark")")
+        return lit
+        #endif
     }
 
     /// Emergency recovery — always available (PRD LIF-010). With live observation and no

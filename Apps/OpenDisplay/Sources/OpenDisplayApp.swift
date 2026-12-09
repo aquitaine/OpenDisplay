@@ -133,6 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             popover.performClose(sender)
         } else {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            // The pop-out's SwiftUI tree outlives each close, so its `onAppear`s fire only on the
+            // FIRST open. Anything that must be fresh on every open starts here (issue #51).
+            model.syncBrightnessFromHardware()
             guard let window = popover.contentViewController?.view.window else { return }
             window.makeKey()
             // AppKit hands initial key focus to the first control (the gear button), which paints an

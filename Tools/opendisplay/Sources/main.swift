@@ -646,6 +646,7 @@ func applyBrightness(_ level: Float, to target: ResolvedDisplay) async -> String
     guard let cgID = target.observation.cgDisplayID else { return "\(label): no Core Graphics id" }
     if target.observation.displayClass == .builtIn {
         let ok = DisplayServicesBrightnessProvider().setBrightness(level, for: cgID)
+        if ok { ExternalBrightnessChange.post() }
         return ok ? "\(label): brightness = \(percentLabel(level))"
                   : "\(label): failed (DisplayServices unavailable)"
     }
@@ -654,6 +655,7 @@ func applyBrightness(_ level: Float, to target: ResolvedDisplay) async -> String
     }
     let maxValue = await ddc.read(.brightness)?.max ?? 100
     let ok = await ddc.write(.brightness, Int((level * Float(maxValue)).rounded()))
+    if ok { ExternalBrightnessChange.post() }
     return ok ? "\(label): brightness = \(percentLabel(level)) (DDC)" : "\(label): DDC write failed"
 }
 
@@ -772,6 +774,7 @@ func runDDC() async {
                 fail("value must be an integer 0-65535")
             }
             let ok = await ddc.write(vcp: code, value)
+            if ok, code == ExternalDisplayDDC.Feature.brightness.rawValue { ExternalBrightnessChange.post() }
             print(ok ? "\(label) = \(value)" : "DDC write failed")
         } else if let reading = await ddc.read(vcp: code) {
             print("\(label): \(reading.current)/\(reading.max)")
@@ -811,6 +814,7 @@ func runDDC() async {
                                        : "value must be an integer 0-65535")
         }
         let ok = await ddc.write(feature, value)
+        if ok, feature == .brightness { ExternalBrightnessChange.post() }
         print(ok ? "\(featureArg) = \(value)" : "DDC write failed")
     } else if let reading = await ddc.read(feature) {
         print("\(featureArg): \(reading.current)/\(reading.max)")

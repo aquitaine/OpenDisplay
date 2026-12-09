@@ -5,6 +5,24 @@ All notable changes to OpenDisplay are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). OpenDisplay is pre-1.0 (0.x); anything may
 change until 1.0.
 
+## [0.11.9] — 2026-12-09
+
+### Fixed
+- **Brightness changed from the CLI or Shortcuts didn't show in the menu ([#51](https://github.com/aquitaine/OpenDisplay/issues/51)).** The menu read each display's
+  brightness only the first time it was opened, so a change made elsewhere stayed invisible until
+  you restarted the app, and the brightness keys stepped from the old level. The CLI and Shortcuts
+  now tell the app to re-read, and the menu re-reads every time it opens, which also picks up
+  changes made with the monitor's own buttons.
+- **A Mac could be left with no screen after unplugging the last external display while the
+  built-in was turned off ([#37](https://github.com/aquitaine/OpenDisplay/issues/37)).** A turned-off
+  built-in disappears from every display list macOS offers, so when OpenDisplay had no record of
+  turning it off, the safety net had nothing it could find to bring back, and the fallback
+  restore can't undo this kind of "off". The safety net now finds the built-in panel by its raw
+  display number, which keeps working while it's off, and turns it back on directly. If that
+  doesn't light it (the "off" belonged to another process), it tries once more with a change
+  that outlives OpenDisplay. Every rescue is in the audit log as `netProbeBuiltIn`. Thanks to
+  @NiltonVolpato for the diagnosis.
+
 ## [0.11.8] — 2026-11-17
 
 ### Fixed

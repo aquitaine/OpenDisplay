@@ -118,6 +118,7 @@ struct SetBrightnessIntent: AppIntent {
             return .result(dialog: "No built-in display found.")
         }
         let ok = DisplayServicesBrightnessProvider().setBrightness(Float(clamped) / 100, for: cgID)
+        if ok { ExternalBrightnessChange.post() }
         let message = ok ? "Set built-in brightness to \(clamped)%." : "Couldn't set the brightness."
         return .result(dialog: IntentDialog(stringLiteral: message))
         #else
