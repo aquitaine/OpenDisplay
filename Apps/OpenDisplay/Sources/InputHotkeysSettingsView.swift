@@ -4,14 +4,11 @@ import OpenDisplayDesignSystem
 import SwiftUI
 import TopologyCore
 
-/// The small fixed set of ⌃⌥⌘-digit chords offered for a new input-switch hotkey (todo 4: Lunar's
-/// "Input Hotkeys"). A short pick-list, like the input-code menu already offers with
-/// `AppModel.standardInputs`, rather than an open-ended key-capture recorder — that's a bigger
-/// feature saved for the general hotkey-rebind follow-up this repo already has pending.
+/// Keep the original one-click digit presets alongside custom recording.
 enum HotkeyDigitChords {
     /// Carbon ANSI virtual key codes for the digit row, keyed by the digit itself (1...9).
     private static let keyCodesByDigit: [Int: UInt32] = [
-        1: 0x12, 2: 0x13, 3: 0x14, 4: 0x15, 5: 0x17, 6: 0x16, 7: 0x1A, 8: 0x1C, 9: 0x19,
+        1: 0x12, 2: 0x13, 3: 0x14, 4: 0x15, 5: 0x17, 6: 0x16, 7: 0x1A, 8: 0x1C, 9: 0x19
     ]
     private static let fallbackDigit = 1
 
@@ -19,8 +16,6 @@ enum HotkeyDigitChords {
         let keyCode = keyCodesByDigit[digit] ?? keyCodesByDigit[fallbackDigit] ?? 0
         return KeyBinding(keyCode: keyCode, modifiers: KeyBinding.controlOptionCommand)
     }
-
-    static func label(forDigit digit: Int) -> String { "\u{2303}\u{2325}\u{2318}\(digit)" }
 }
 
 /// Settings → Health & Recovery section for input-switch hotkeys: lists the configured bindings and
@@ -52,7 +47,7 @@ struct InputHotkeySection: View {
             .disabled(externalDisplays.isEmpty)
         }
         .sheet(isPresented: $isAddingBinding) {
-            AddInputHotkeySheet(isPresented: $isAddingBinding)
+            InputHotkeySheet(isPresented: $isAddingBinding)
         }
     }
 }
@@ -61,16 +56,28 @@ struct InputHotkeySection: View {
 private struct InputHotkeyRow: View {
     @EnvironmentObject private var model: AppModel
     let entry: InputSwitchBinding
+    @State private var editing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: ODSpacing.xs) {
-            ODRow(rowLabel, secondary: HotkeyDigitChords.label(forDigit: digit)) {
+            ODRow(rowLabel, secondary: entry.binding.shortcutLabel) {
+                Button {
+                    editing = true
+                } label: {
+                    Image(systemName: "pencil")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Edit shortcut for \(rowLabel)")
+                .sheet(isPresented: $editing) {
+                    InputHotkeySheet(isPresented: $editing, existing: entry)
+                }
                 Button {
                     model.removeInputSwitchHotkey(id: entry.id)
                 } label: {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Remove shortcut for \(rowLabel)")
             }
             if model.unregisteredInputHotkeyIDs.contains(entry.id) {
                 Label("macOS didn't register this shortcut. Another app may already use it.",
@@ -89,19 +96,10 @@ private struct InputHotkeyRow: View {
     private var displayLabel: String {
         model.records[entry.displayID]?.displayName ?? entry.displayID.rawValue
     }
-
-    /// Recovers the digit this binding's key code maps to, for the secondary-line label — the chords
-    /// offered are exactly the ⌃⌥⌘1...9 set `HotkeyDigitChords` mints, so every stored binding's key
-    /// code round-trips back to one of them.
-    private var digit: Int {
-        (1...9).first { HotkeyDigitChords.binding(forDigit: $0).keyCode == entry.binding.keyCode } ?? 1
-    }
 }
 
-/// Modal form for adding one input-switch hotkey: pick the display, the command (standard MCCS or
-/// LG's alternate), the input value (named or custom hex), and a ⌃⌥⌘-digit chord, with a live
-/// conflict check before Add enables and a Test button that sends the command once.
-private struct AddInputHotkeySheet: View {
+/// Editing only changes the chord, so even an offline monitor keeps its identity and custom code.
+private struct InputHotkeySheet: View {
     @EnvironmentObject private var model: AppModel
     @Binding var isPresented: Bool
 
@@ -110,7 +108,10 @@ private struct AddInputHotkeySheet: View {
     /// A named input's code, or `customInputTag` when the user types their own hex value.
     @State private var selectedInputCode = InputSwitchCommand.standard.inputs.first?.code ?? 0
     @State private var customInputHex = ""
-    @State private var selectedDigit = 1
+    let existing: InputSwitchBinding?
+    @State private var candidateBinding: KeyBinding
+    @State private var recording = false
+    @State private var registrationFailed = false
     @State private var testStatus: String?
     @State private var isTesting = false
 
@@ -134,16 +135,53 @@ private struct AddInputHotkeySheet: View {
         model.displays.filter { $0.displayClass != .builtIn }
     }
 
-    private var candidateBinding: KeyBinding { HotkeyDigitChords.binding(forDigit: selectedDigit) }
+    init(isPresented: Binding<Bool>, existing: InputSwitchBinding? = nil) {
+        _isPresented = isPresented
+        self.existing = existing
+        _candidateBinding = State(initialValue: existing?.binding ?? HotkeyDigitChords.binding(forDigit: 1))
+    }
 
-    private var hasConflict: Bool {
-        model.inputSwitchHotkeyConflicts(candidateBinding, excludingInputSwitchID: nil)
+    private var issue: InputShortcutIssue? {
+        model.settings.hotkeyShortcuts.inputShortcutIssue(candidateBinding, editing: existing?.id)
+    }
+
+    private var canSave: Bool {
+        guard !recording, issue == nil, !isTesting else { return false }
+        if let existing {
+            return existing.binding != candidateBinding || model.unregisteredInputHotkeyIDs.contains(existing.id)
+        }
+        return selectedDisplayID != nil && inputCode != nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: ODSpacing.md) {
-            Text("Add input hotkey").font(.headline)
+            if let existing {
+                Text("Edit input hotkey").font(.headline)
+                let name = model.records[existing.displayID]?.displayName ?? existing.displayID.rawValue
+                Text("\(name) → \(existing.command.inputName(existing.inputCode))")
+            } else {
+                Text("Add input hotkey").font(.headline)
+                inputFields
+            }
 
+            InputShortcutRecorder(binding: $candidateBinding, recording: $recording,
+                                  registrationFailed: $registrationFailed, issue: issue)
+            HStack {
+                Spacer()
+                Button("Cancel") { isPresented = false }
+                    .keyboardShortcut(.cancelAction)
+                Button(existing == nil ? "Add" : "Save") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSave)
+            }
+        }
+        .padding(ODSpacing.lg)
+        .frame(width: 380)
+        .onAppear { selectedDisplayID = externalDisplays.first?.recordID }
+    }
+
+    private var inputFields: some View {
+        Group {
             Picker("Display", selection: $selectedDisplayID) {
                 ForEach(externalDisplays, id: \.recordID) { display in
                     Text(model.displayName(for: display)).tag(display.recordID as DisplayRecordID?)
@@ -186,32 +224,24 @@ private struct AddInputHotkeySheet: View {
                     Text(testStatus).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Picker("Shortcut", selection: $selectedDigit) {
-                ForEach(1...9, id: \.self) { digit in
-                    Text(HotkeyDigitChords.label(forDigit: digit)).tag(digit)
-                }
-            }
-            if hasConflict {
-                Text("That shortcut is already assigned.").font(.caption).foregroundStyle(ODColor.danger)
-            }
-
-            HStack {
-                Spacer()
-                Button("Cancel") { isPresented = false }
-                Button("Add") { addBinding() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(selectedDisplayID == nil || inputCode == nil || hasConflict)
-            }
         }
-        .padding(ODSpacing.lg)
-        .frame(width: 360)
-        .onAppear { selectedDisplayID = externalDisplays.first?.recordID }
     }
 
-    private func addBinding() {
-        guard let displayID = selectedDisplayID, let inputCode else { return }
-        model.addInputSwitchHotkey(candidate(displayID: displayID, inputCode: inputCode))
-        isPresented = false
+    private func save() {
+        guard canSave else { return }
+        let entry: InputSwitchBinding
+        if var edited = existing {
+            edited.binding = candidateBinding
+            entry = edited
+        } else {
+            guard let displayID = selectedDisplayID, let inputCode else { return }
+            entry = candidate(displayID: displayID, inputCode: inputCode)
+        }
+        if model.saveInputSwitchHotkey(entry) {
+            isPresented = false
+        } else {
+            registrationFailed = true
+        }
     }
 
     /// Sends the command once. Reports "Sent" rather than "Switched": a DDC write has no
