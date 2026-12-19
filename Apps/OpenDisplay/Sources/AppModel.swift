@@ -702,6 +702,10 @@ final class AppModel: ObservableObject {
     func setSoftwareDim(_ level: Float, for observation: DisplayObservation) {
         guard let cgID = observation.cgDisplayID else { return }
         softwareDim[observation.recordID] = level
+        if useSoftwareOverride(observation) {
+            brightness[observation.recordID] = level
+            guard !blackedOut.contains(observation.recordID) else { return }
+        }
         applyDim(level: level, id: observation.recordID, cgID: cgID)
     }
 
@@ -1261,6 +1265,58 @@ final class AppModel: ObservableObject {
         return observer.allModes(for: cgID)
     }
 
+    // Only the explicit choice survives relaunch. Dim levels remain session-only.
+    #if !PUBLIC_API_ONLY
+    @Published private var softwareBrightness = SoftwareBrightnessOverrides(
+        savedIDs: UserDefaults.standard.stringArray(forKey: "OpenDisplaySoftwareBrightnessIDs") ?? [])
+
+    func prefersSoftwareBrightness(_ display: DisplayObservation) -> Bool {
+        softwareBrightness.applies(to: display.recordID.rawValue, isBuiltIn: display.displayClass == .builtIn)
+    }
+
+    func setSoftwareBrightness(_ enabled: Bool, for display: DisplayObservation) {
+        let id = display.recordID
+        guard display.displayClass != .builtIn, enabled != prefersSoftwareBrightness(display) else { return }
+        softwareBrightness.set(enabled, for: id.rawValue)
+        if enabled {
+            ddcTarget[id] = nil
+            clearWriteIgnored(ExternalDisplayDDC.Feature.brightness.rawValue, id: id)
+            brightnessMethod[id] = .software
+            brightness[id] = softwareDim[id] ?? 1
+        } else {
+            Task { await refreshBrightness(for: display) }
+        }
+        UserDefaults.standard.set(softwareBrightness.savedIDs, forKey: "OpenDisplaySoftwareBrightnessIDs")
+    }
+    #endif
+
+    private func useSoftwareOverride(_ display: DisplayObservation) -> Bool {
+        #if PUBLIC_API_ONLY
+        return false
+        #else
+        return prefersSoftwareBrightness(display)
+        #endif
+    }
+
+    private func applySoftwareBrightness(_ value: Float, for observation: DisplayObservation,
+                                         cgID: CGDirectDisplayID) {
+        if useSoftwareOverride(observation) {
+            let level = SoftwareBrightnessOverrides.level(value, method: settings.dimmingMethod)
+            setSoftwareDim(level, for: observation)
+        } else {
+            // Preserve the existing automatic gamma fallback.
+            let gamma = max(0.15, value)
+            softwareDim[observation.recordID] = gamma
+            writeGamma(level: gamma, id: observation.recordID, cgID: cgID)
+        }
+    }
+
+    private func brightnessBeforeKeyPress(_ display: DisplayObservation) -> Float {
+        let id = display.recordID
+        if useSoftwareOverride(display) { return softwareDim[id] ?? 1 }
+        return brightness[id] ?? 0.5
+    }
+
     /// Resolves and caches the best brightness route for a display, then reads its current level:
     /// DisplayServices for the built-in and Apple's externals (`native`), DDC for other externals
     /// (`hardware`), or — when neither answers — software gamma (`software`), which works on any
@@ -1270,6 +1326,11 @@ final class AppModel: ObservableObject {
         guard let cgID = observation.cgDisplayID else { return }
         let id = observation.recordID
         #if !PUBLIC_API_ONLY
+        if prefersSoftwareBrightness(observation) {
+            brightnessMethod[id] = .software
+            brightness[id] = softwareDim[id] ?? 1
+            return
+        }
         // Apple's own externals (Pro Display XDR, Studio Display) have no DDC; their backlight is
         // driven through DisplayServices exactly like the built-in panel, so they take the native
         // route too. Third-party monitors do NOT, even when the framework claims them: an LG
@@ -1283,6 +1344,7 @@ final class AppModel: ObservableObject {
         if nativeCapable, let value = await Task.detached(priority: .userInitiated, operation: {
             control.brightness(for: cgID)
         }).value {
+            guard !prefersSoftwareBrightness(observation) else { return }
             clearBrightnessDim(id: id, cgID: cgID)
             brightness[id] = value
             brightnessMethod[id] = .native
@@ -1296,8 +1358,11 @@ final class AppModel: ObservableObject {
             // recheck token), so consuming it and then bailing on a nil controller would silently
             // push hardware rediscovery a whole recheck interval further out.
             let vcp = ExternalDisplayDDC.Feature.brightness.rawValue
+            guard !prefersSoftwareBrightness(observation) else { return }
             if ddcProbe[id, default: DDCProbeTracker()].admitProbe(vcp) {
-                if let reading = await controller.read(vcp: vcp), reading.max > 0 {
+                let sample = await controller.read(vcp: vcp)
+                guard !prefersSoftwareBrightness(observation) else { return }
+                if let reading = sample, reading.max > 0 {
                     ddcProbe[id, default: DDCProbeTracker()].recordSuccess(vcp)
                     // Hardware brightness just (re)appeared — lift any leftover software-gamma dim
                     // from the fallback era, or the two dimming layers stack and the panel stays
@@ -1407,7 +1472,8 @@ final class AppModel: ObservableObject {
     /// The caption for a display's brightness slider ("Hardware · DDC", "Software · gamma"), or nil for
     /// native control where no qualifier is needed.
     func brightnessCaption(for observation: DisplayObservation) -> String? {
-        brightnessMethod[observation.recordID]?.caption
+        if useSoftwareOverride(observation) { return "Software · " + settings.dimmingMethod.rawValue }
+        return brightnessMethod[observation.recordID]?.caption
     }
 
     /// Sets a display's brightness (0...1) through whichever route was resolved for it, updating the
@@ -1429,7 +1495,8 @@ final class AppModel: ObservableObject {
         #if PUBLIC_API_ONLY
         let method = BrightnessMethod.software
         #else
-        let method = brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : .hardware)
+        let method: BrightnessMethod = prefersSoftwareBrightness(observation)
+            ? .software : (brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : .hardware))
         #endif
         switch method {
         case .native:
@@ -1449,11 +1516,9 @@ final class AppModel: ObservableObject {
             }
             #endif
         case .software:
-            let gamma = max(0.15, value)
-            softwareDim[id] = gamma
-            writeGamma(level: gamma, id: id, cgID: cgID)  // brightness emulation keeps the warmth
+            applySoftwareBrightness(value, for: observation, cgID: cgID)
         }
-        presentOSD(kind: .brightness, value: value, for: observation)  // Batch-3 #4
+        presentOSD(kind: .brightness, value: brightness[id] ?? value, for: observation)
         syncGroupBrightness(value, from: observation, token: syncToken, origin: origin)  // Issue #39
     }
 
@@ -1590,7 +1655,8 @@ final class AppModel: ObservableObject {
         #if PUBLIC_API_ONLY
         let method = BrightnessMethod.software
         #else
-        let method = brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : .hardware)
+        let method: BrightnessMethod = prefersSoftwareBrightness(observation)
+            ? .software : (brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : .hardware))
         #endif
         switch method {
         case .native:
@@ -1602,9 +1668,7 @@ final class AppModel: ObservableObject {
             applyAdaptiveBrightness(value, for: observation)  // the existing coalesced DDC writer
             #endif
         case .software:
-            let gamma = max(0.15, value)
-            softwareDim[id] = gamma
-            writeGamma(level: gamma, id: id, cgID: cgID)
+            applySoftwareBrightness(value, for: observation, cgID: cgID)
         }
     }
 
@@ -1787,6 +1851,8 @@ final class AppModel: ObservableObject {
         if await controller.write(vcp: vcp, value) { return true }
         guard retryAvailable, let current = await ddcController(for: observation),
               current !== controller else { return false }
+        if vcp == ExternalDisplayDDC.Feature.brightness.rawValue,
+           prefersSoftwareBrightness(observation) { return false }
         retryAvailable = false
         controller = current
         return await controller.write(vcp: vcp, value)
@@ -1810,6 +1876,7 @@ final class AppModel: ObservableObject {
             case .cancelled: return  // pruned: the map entry is already gone, don't touch state
             case .superseded: continue  // a newer target arrived; write it, verify that one instead
             case .reading(let reading):
+                guard !prefersSoftwareBrightness(observation) else { break }
                 let outcome = DDCWriteVerification.outcome(
                     target: lastTarget, readback: reading?.current, tolerance: 1)
                 noteWriteVerification(outcome, vcp: vcp, id: id)
@@ -2559,6 +2626,7 @@ final class AppModel: ObservableObject {
     /// manual-change note — this is the machine's hand, not the user's. (`setBrightness` is the
     /// user funnel and does both.)
     private func applyAdaptiveBrightness(_ value: Float, for observation: DisplayObservation) {
+        guard !prefersSoftwareBrightness(observation) else { return }
         let id = observation.recordID
         brightness[id] = value  // keep the visible slider honest
         ddcTarget[id] = Int((value * Float(brightnessMax[id] ?? 100)).rounded())
@@ -4489,7 +4557,7 @@ final class AppModel: ObservableObject {
     /// Nudges the main display's brightness by `delta`, clamped to 0...1.
     func adjustMainBrightness(by delta: Float) async {
         guard let main = displays.first(where: { $0.isMain }) else { return }
-        let current = brightness[main.recordID] ?? 0.5
+        let current = brightnessBeforeKeyPress(main)
         setBrightness(max(0, min(1, current + delta)), for: main, origin: .keys)
     }
 
@@ -4541,7 +4609,7 @@ final class AppModel: ObservableObject {
 
         switch action {
         case .brightnessUp, .brightnessDown:
-            let current = brightness[id] ?? 0.5
+            let current = brightnessBeforeKeyPress(target)
             setBrightness(min(1, max(0, current + action.signedDelta(fineStep: fineStep))), for: target,
                           origin: .keys)
         case .volumeUp, .volumeDown:

@@ -366,6 +366,26 @@ private struct ControlsCard: View {
                 }
             }
             if model.ddcWriteWasIgnored(0x10, for: display) { ignoredCaption(Self.ignoredNote) }
+            #if !PUBLIC_API_ONLY
+            if display.displayClass != .builtIn {
+                ODDivider()
+                ODRow("Brightness control") {
+                    Picker("Brightness control", selection: Binding(
+                        get: { model.prefersSoftwareBrightness(display) },
+                        set: { model.setSoftwareBrightness($0, for: display) }
+                    )) {
+                        Text("Auto").tag(false)
+                        Text("Software").tag(true)
+                    }
+                    .labelsHidden().pickerStyle(.segmented).frame(width: 190)
+                }
+                if model.prefersSoftwareBrightness(display) {
+                    Text("Uses the same level as Software dimming. Returning to Auto may remove dimming and brighten the screen.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            #endif
             ODDivider()
             let controls = HardwareControl.allCases.filter { model.ddcControl($0, for: display) != nil }
             if controls.isEmpty {
