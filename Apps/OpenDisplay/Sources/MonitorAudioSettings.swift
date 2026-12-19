@@ -28,7 +28,7 @@ struct MonitorAudioSettings: View {
             }
             Text(controller.status).font(.caption).textSelection(.enabled)
             Toggle("Use MacBook speakers if the monitor audio output disappears", isOn: $controller.fallbackEnabled)
-            Text("Keeps a working headphone, USB, or Bluetooth output selected by you. Does not change the microphone.")
+            Text("Applies while software volume is enabled. Keeps a working headphone, USB, or Bluetooth output selected by you. Does not change the microphone.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 6)

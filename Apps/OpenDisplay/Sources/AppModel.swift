@@ -267,8 +267,6 @@ final class AppModel: ObservableObject {
     /// The coalescing timer behind `persistDisplayGroupsSoon` — one pending disk write for a whole
     /// slider drag, replaced on every tick and flushed on quit.
     private var groupPersistTask: Task<Void, Never>?
-    @Published private(set) var displayPowerShortcuts = UserDefaults.standard.dictionary(forKey: "DisplayPowerShortcuts") as? [String: Int] ?? [:]
-    @Published private(set) var powerShortcutError: String?
     private var hotKeys: [GlobalHotKey] = []
     /// Input-hotkey ids macOS refused to register (the chord is taken by another app or the
     /// system). Shown as a warning on the row, so a dead shortcut isn't silent (issue #45).
@@ -3362,11 +3360,10 @@ final class AppModel: ObservableObject {
             displayClass: observation.displayClass)
         // Resolve while the display is still online; logical disconnect can leave its HAL
         // audio device present even after the display disappears from the topology.
-        let disconnectedAudio = audioOutputDisplayID() == observation.recordID
+        let disconnectedAudio = monitorAudio.enabled && audioOutputDisplayID() == observation.recordID
             ? AudioOutputInfo.currentDefaultOutput() : nil
         if let disconnectedAudio {
-            guard await monitorAudio.prepareLogicalDisconnect(output: disconnectedAudio,
-                displayID: observation.recordID.rawValue) else { return false }
+            monitorAudio.quiesceForDisplayDisconnect(output: disconnectedAudio, displayID: observation.recordID.rawValue)
         }
         backUpWindowServerConfig(before: offline.name)
         let result = try? await coordinator.disconnect(
@@ -3379,7 +3376,13 @@ final class AppModel: ObservableObject {
             managedOffline.append(offline)
             persistManagedOffline()
         }
-        if disconnectedAudio != nil { await monitorAudio.finishLogicalDisconnect(committed: committed) }
+        if let disconnectedAudio {
+            let controller = monitorAudio
+            Task { @MainActor in
+                await controller.completeDisplayDisconnect(output: disconnectedAudio,
+                    displayID: observation.recordID.rawValue, committed: committed)
+            }
+        }
         await refresh()
         logDisplayEvent("disconnect:\(committed ? "committed" : "failed") \(offline.name)")
         return committed
@@ -3410,7 +3413,6 @@ final class AppModel: ObservableObject {
     private func reconnectOffline(_ offline: OfflineDisplay, forgettingIntent: Bool) async -> Bool {
         busy = true
         defer { busy = false }
-        let originalAudio = AudioOutputInfo.currentDefaultOutput()
         if forgettingIntent { stampReconnectFailure(nil, for: offline) }  // a fresh attempt
         do {
             try await lifecycle.reconnect(offline.reconnectID, deadline: Date().addingTimeInterval(10))
@@ -3429,7 +3431,8 @@ final class AppModel: ObservableObject {
         guard forgettingIntent else {
             await refresh()
             if displays.contains(where: { $0.recordID == offline.recordID && $0.isActive }) {
-                await monitorAudio.logicalDisplayReconnected(displayID: offline.recordID.rawValue)
+                let controller = monitorAudio
+                Task { @MainActor in await controller.logicalDisplayReconnected(displayID: offline.recordID.rawValue) }
             }
             return true
         }
@@ -3440,38 +3443,10 @@ final class AppModel: ObservableObject {
         }
         managedOffline.removeAll { $0.recordID == offline.recordID }
         persistManagedOffline()
-        await monitorAudio.logicalDisplayReconnected(displayID: offline.recordID.rawValue)
-        await selectReconnectedDisplayAudio(offline, priorOutput: originalAudio)
+        let controller = monitorAudio
+        Task { @MainActor in await controller.logicalDisplayReconnected(displayID: offline.recordID.rawValue) }
         logDisplayEvent("reconnect:lit \(offline.name)")
         return true
-    }
-
-    /// An explicit on command requests this display's sound, unless the listener has
-    /// chosen headphones or changes the output while the audio endpoint is appearing.
-    private func selectReconnectedDisplayAudio(_ offline: OfflineDisplay,
-                                                 priorOutput: AudioOutputInfo.Snapshot?) async {
-        guard offline.displayClass != .builtIn, let priorOutput else { return }
-        let speakers = AudioOutputInfo.builtInSpeakers()
-        guard priorOutput.transport == .hdmi || priorOutput.transport == .displayPort ||
-              (speakers != nil && priorOutput.id == speakers) else { return }
-        for _ in 0..<30 {
-            guard let current = AudioOutputInfo.currentDefaultOutput() else { return }
-            // logicalDisplayReconnected may already have selected the desired display.
-            if audioOutputDisplayID() == offline.recordID { return }
-            guard current.uid == priorOutput.uid else { return }
-            guard displays.contains(where: { $0.recordID == offline.recordID && $0.isActive }) else { return }
-            let names = Dictionary(uniqueKeysWithValues: displays.map { ($0.recordID, osDisplayName(for: $0)) })
-            let candidates = AudioOutputInfo.devices().compactMap { AudioOutputInfo.snapshot($0) }.filter {
-                AudioOutputDisplayMatcher.match(deviceName: $0.name, transport: $0.transport,
-                    displays: displays, names: names) == offline.recordID
-            }
-            // Ambiguous endpoint names must not direct sound to an arbitrary monitor.
-            if candidates.count == 1 {
-                guard AudioOutputInfo.currentDefaultOutput()?.uid == priorOutput.uid else { return }
-                if AudioOutputInfo.selectOutput(candidates[0].id) { return }
-            }
-            try? await Task.sleep(for: .milliseconds(300))
-        }
     }
 
     /// Watches the topology until the display is really lit, per `ReconnectVerification`: a patient
@@ -4343,14 +4318,6 @@ final class AppModel: ObservableObject {
             }
             nextID += 1
         }
-        for (displayID, digit) in displayPowerShortcuts.sorted(by: { $0.key < $1.key }) {
-            let binding = Self.powerBinding(digit)
-            if let hotkey = GlobalHotKey(keyCode: binding.keyCode, modifiers: binding.modifiers,
-                id: nextID, action: { [weak self] in Task { await self?.toggleDisplayPower(displayID) } }) {
-                hotKeys.append(hotkey)
-            } else { powerShortcutError = "A display shortcut could not be registered. Choose another shortcut." }
-            nextID += 1
-        }
         var unregistered: Set<String> = []
         for entry in registry.inputSwitchBindings {
             if let hotkey = GlobalHotKey(keyCode: entry.binding.keyCode, modifiers: entry.binding.modifiers,
@@ -4362,37 +4329,6 @@ final class AppModel: ObservableObject {
             nextID += 1
         }
         if unregistered != unregisteredInputHotkeyIDs { unregisteredInputHotkeyIDs = unregistered }
-    }
-
-    static func powerBinding(_ digit: Int) -> KeyBinding {
-        let base = HotkeyDigitChords.binding(forDigit: digit)
-        return KeyBinding(keyCode: base.keyCode, modifiers: base.modifiers | KeyBinding.shift)
-    }
-
-    func setDisplayPowerShortcut(_ displayID: String, digit: Int) {
-        powerShortcutError = nil
-        if digit == 0 { displayPowerShortcuts[displayID] = nil }
-        else {
-            guard (1...9).contains(digit),
-                  !displayPowerShortcuts.contains(where: { $0.key != displayID && $0.value == digit }),
-                  !settings.hotkeyShortcuts.mergedWithDefaults().inputSwitchBindingConflicts(
-                    Self.powerBinding(digit), excludingInputSwitchID: nil) else {
-                powerShortcutError = "That shortcut is already assigned."
-                return
-            }
-            displayPowerShortcuts[displayID] = digit
-        }
-        UserDefaults.standard.set(displayPowerShortcuts, forKey: "DisplayPowerShortcuts")
-        registerHotkeys()
-    }
-
-    private func toggleDisplayPower(_ displayID: String) async {
-        guard !busy else { return }
-        if let offline = managedOffline.first(where: { $0.recordID.rawValue == displayID }) {
-            await reconnectOffline(offline)
-        } else if let display = displays.first(where: { $0.recordID.rawValue == displayID && $0.isActive }) {
-            _ = await setDisplayActive(false, for: display)
-        }
     }
 
     private func inputSwitchHotkeyHandler(for entry: InputSwitchBinding) -> () -> Void {
@@ -4445,7 +4381,6 @@ final class AppModel: ObservableObject {
     /// other than `excludingInputSwitchID` — the settings UI's pre-save conflict check.
     func inputSwitchHotkeyConflicts(_ combo: KeyBinding, excludingInputSwitchID: String?) -> Bool {
         settings.hotkeyShortcuts.mergedWithDefaults().inputSwitchBindingConflicts(combo, excludingInputSwitchID: excludingInputSwitchID)
-            || displayPowerShortcuts.values.contains { Self.powerBinding($0) == combo }
     }
 
     /// Makes the next active display the main display (wraps around).

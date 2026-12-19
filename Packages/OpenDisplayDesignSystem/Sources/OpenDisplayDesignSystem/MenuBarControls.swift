@@ -47,9 +47,7 @@ public struct ODSliderRow: View {
                 Text(valueText)
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(minWidth: 38, alignment: .trailing)
+                    .frame(width: 30, alignment: .trailing)
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)

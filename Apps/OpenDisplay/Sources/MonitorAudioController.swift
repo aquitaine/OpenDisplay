@@ -55,7 +55,7 @@ struct MonitorAudioRecoveryPolicy {
     mutating func recovered() { failures = 0; retryAt = 0 }
 }
 
-/// An explicitly enabled, session-only stereo gain path. No virtual driver or recording.
+/// An explicitly enabled stereo gain path. No virtual driver or recording.
 @MainActor
 final class MonitorAudioController: ObservableObject {
     @Published private(set) var enabled = false
@@ -179,48 +179,42 @@ final class MonitorAudioController: ObservableObject {
         reconnectRequested = false
     }
 
-    /// Quiesce and drain the output while its display link is still alive.
-    func prepareLogicalDisconnect(output: AudioOutputInfo.Snapshot, displayID: String) async -> Bool {
+    /// Immediately silence the managed render path; display lifecycle must never wait for audio.
+    func quiesceForDisplayDisconnect(output: AudioOutputInfo.Snapshot, displayID: String) {
+        guard enabled else { return }
         logicalDisplayID = displayID
         logicalOutput = output
+        reconnectRequested = false
         processor?.silence()
-        // Require actual silent callbacks, rather than assuming a fixed delay drained HAL.
-        if let processor {
-            for _ in 0..<50 {
-                if processor.hasDrained { break }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-            guard processor.hasDrained else {
-                suspend()
-                logicalDisplayID = nil
-                logicalOutput = nil
-                status = "Display kept on: audio did not acknowledge silent buffers. Retry after pausing playback."
-                return false
-            }
-        }
-        lastExternal = nil
-        if AudioOutputInfo.currentDefaultOutput()?.uid == output.uid,
-           let speakers = AudioOutputInfo.builtInSpeakers(), AudioOutputInfo.selectOutput(speakers) {
-            speakerReturnUID = AudioOutputInfo.snapshot(speakers)?.uid
-        }
-        if let processor, !processor.stop() {
-            logicalDisplayID = nil
-            logicalOutput = nil
-            status = "Display kept on: Core Audio could not retire the old output safely."
-            return false
-        }
-        suspend()
-        recovery = MonitorAudioRecoveryPolicy()
-        status = "Display audio paused. Using built-in speakers until the monitor returns."
-        return true
     }
 
-    func finishLogicalDisconnect(committed: Bool) async {
-        if !committed, let id = logicalDisplayID { await logicalDisplayReconnected(displayID: id) }
+    /// Audio cleanup follows the display decision and never changes the display outcome.
+    func completeDisplayDisconnect(output: AudioOutputInfo.Snapshot, displayID: String, committed: Bool) async {
+        guard enabled, logicalDisplayID == displayID else { return }
+        suspend()
+        guard committed else {
+            logicalDisplayID = nil
+            logicalOutput = nil
+            recovery = MonitorAudioRecoveryPolicy()
+            checkRoute()
+            return
+        }
+        logicalDisplayID = displayID
+        logicalOutput = output
+        lastExternal = nil
+        if AudioOutputInfo.currentDefaultOutput()?.uid == output.uid,
+           let speakers = AudioOutputInfo.builtInSpeakers(),
+           AudioOutputInfo.currentDefaultOutput()?.uid == output.uid,
+           AudioOutputInfo.selectOutput(speakers) {
+            speakerReturnUID = AudioOutputInfo.snapshot(speakers)?.uid
+        }
+        recovery = MonitorAudioRecoveryPolicy()
+        status = processor == nil ? "Display disconnected; audio recovery is waiting for reconnect."
+            : "Display disconnected; audio cleanup could not complete."
     }
 
     func logicalDisplayReconnected(displayID: String) async {
-        guard logicalDisplayID == displayID, let saved = logicalOutput, !reconnecting else { return }
+        guard enabled, logicalDisplayID == displayID, let saved = logicalOutput, !reconnecting else { return }
         reconnectRequested = true
         reconnecting = true
         defer { reconnecting = false; reconnectRetryAt = ProcessInfo.processInfo.systemUptime + 2 }
@@ -260,7 +254,7 @@ final class MonitorAudioController: ObservableObject {
                     }
                 }
                 // Recheck after awaits so a manual headphone selection is never overwritten.
-                guard logicalDisplayID == displayID else { return }
+                guard enabled, logicalDisplayID == displayID else { return }
                 let actual = AudioOutputInfo.currentDefaultOutput()
                 if actual?.uid == saved.uid || actual?.uid == speakerReturnUID || (speakers != nil && actual?.id == speakers) {
                     guard AudioOutputInfo.selectOutput(endpoint.id) else {
@@ -325,7 +319,7 @@ final class MonitorAudioController: ObservableObject {
         if let current, current.transport == .hdmi || current.transport == .displayPort {
             preferredMonitorUID = current.uid
         }
-        if logicalDisplayID == nil,
+        if enabled, logicalDisplayID == nil,
            let uid = attachPolicy.update(previous: previousMonitorUIDs, available: availableUIDs,
                 preferred: preferredMonitorUID, currentUID: current?.uid,
                 currentIsBuiltIn: current?.id == AudioOutputInfo.builtInSpeakers() && current != nil,
@@ -338,7 +332,7 @@ final class MonitorAudioController: ObservableObject {
         previousMonitorUIDs = availableUIDs
         if let previous = lastExternal, !devices.contains(where: { AudioOutputInfo.snapshot($0)?.uid == previous.uid }) {
             // A valid new route may be an explicit user choice. Never steal it from headphones/USB.
-            if MonitorAudioRoutePolicy.shouldFallback(enabled: fallbackEnabled, missingUID: previous.uid,
+            if MonitorAudioRoutePolicy.shouldFallback(enabled: enabled && fallbackEnabled, missingUID: previous.uid,
                 currentUID: current?.uid),
                MonitorAudioRoutePolicy.shouldFallback(enabled: fallbackEnabled, missingUID: previous.uid,
                 currentUID: AudioOutputInfo.currentDefaultOutput()?.uid),
