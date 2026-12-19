@@ -542,13 +542,18 @@ private struct HealthSection: View {
                             Button("Open Accessibility Settings\u{2026}") { openAccessibilitySettings() }
                                 .controlSize(.small)
                         }
-                    } else {
-                        Text("Accessibility granted \u{2014} media keys are active.")
+                    } else if model.mediaKeysActive {
+                        Text("Accessibility granted — media keys are active.")
                             .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Media key listener inactive. Try turning media keys off and on again.")
+                            .font(.caption).foregroundStyle(.orange)
                     }
                 }
 
                 #if !PUBLIC_API_ONLY
+                MXKeysBrightnessView(controller: model.mxKeys)
+
                 Divider()
 
                 HStack(spacing: 8) {

@@ -162,6 +162,16 @@ Then click the display glyph in the menu bar. Two optional one-time steps:
   (**Media keys** section). macOS will ask once for the **Accessibility** permission
   (needed to capture the keys); the feature arms itself the moment you grant it — no
   relaunch needed.
+  - **Logitech MX Keys over Bluetooth** (full build, original model `046D:B35B`).
+    If the slider works but the brightness keys stop working while Logi Options+ runs,
+    leave both keys on their default brightness actions. In *Health & Recovery → Media
+    keys → Logitech MX Keys*, choose **Use native brightness keys**. This temporarily
+    lets the keyboard send standard brightness events for those two keys. OpenDisplay
+    cannot detect custom Options+ actions and this will bypass them.
+    Use **Undo** on the same connection before quitting, or restart Options+ to reapply
+    its settings. You may need to repeat the action after reconnecting the keyboard or
+    restarting Options+. If the keyboard is unavailable, wake it, leave any secure input
+    field and try again. No background polling or Options+ profile changes are involved.
 - **Start at login** — turn on **Launch at login** in *Settings → Health & Recovery →
   Behavior* if you want it always available.
 

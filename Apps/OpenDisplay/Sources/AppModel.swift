@@ -322,6 +322,9 @@ final class AppModel: ObservableObject {
     private let osdHUD = OSDHUDController()
     /// Active media-key event tap (Batch-3 #3) when interception is on AND Accessibility is granted.
     private var mediaKeyTap: MediaKeyTap?
+    #if !PUBLIC_API_ONLY
+    let mxKeys = MXKeysController()
+    #endif
     /// Re-arms the media-key tap once the Accessibility grant lands. TCC has no notification API, so
     /// without this poll the user must relaunch the app after granting — the #1 "keys don't work" trap.
     private var mediaKeyTapRetry: Task<Void, Never>?
@@ -4637,9 +4640,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Whether the media-key tap is currently capturing keys (true only with the toggle on AND the
-    /// Accessibility grant present). Drives the Settings status row.
-    var mediaKeysActive: Bool { mediaKeyTap != nil && MediaKeyTap.isAccessibilityTrusted }
+    /// Accessibility alone does not guarantee that the session tap started.
+    var mediaKeysActive: Bool { mediaKeyTap?.isEnabled == true && MediaKeyTap.isAccessibilityTrusted }
 
     /// Toggle media-key interception (Batch-3 #3). Persists; prompts for Accessibility when enabling
     /// without the grant; reconciles the tap.

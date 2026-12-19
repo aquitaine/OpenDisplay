@@ -5,6 +5,14 @@ All notable changes to OpenDisplay are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). OpenDisplay is pre-1.0 (0.x); anything may
 change until 1.0.
 
+## [Unreleased]
+
+### Fixed
+- **MX Keys brightness with Logi Options+ ([#54](https://github.com/aquitaine/OpenDisplay/issues/54)).**
+  In the full build, *Health & Recovery → Media keys* can temporarily restore native
+  brightness events on the original Bluetooth MX Keys. Settings also checks the actual
+  media key listener before reporting it active.
+
 ## [0.11.9] — 2026-12-09
 
 ### Fixed
