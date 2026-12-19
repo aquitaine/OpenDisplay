@@ -199,8 +199,11 @@ public struct KeyboardShortcutRegistry: Hashable, Sendable, Codable {
 
     /// Adds a new input-switch binding, or replaces the existing one sharing its id.
     public mutating func addInputSwitchBinding(_ entry: InputSwitchBinding) {
-        inputSwitchBindings.removeAll { $0.id == entry.id }
-        inputSwitchBindings.append(entry)
+        if let index = inputSwitchBindings.firstIndex(where: { $0.id == entry.id }) {
+            inputSwitchBindings[index] = entry
+        } else {
+            inputSwitchBindings.append(entry)
+        }
     }
 
     /// Removes the input-switch binding with `id`, if any.

@@ -273,6 +273,10 @@ final class AppModel: ObservableObject {
     /// slider drag, replaced on every tick and flushed on quit.
     private var groupPersistTask: Task<Void, Never>?
     private var hotKeys: [GlobalHotKey] = []
+    private var inputHotKeys: [String: GlobalHotKey] = [:]
+    private var nextHotkeyID: UInt32 = 1
+    /// Carbon consumes registered keys before the settings sheet sees a keyDown.
+    var inputShortcutRecorder: ((KeyBinding) -> Void)?
     /// Input-hotkey ids macOS refused to register (the chord is taken by another app or the
     /// system). Shown as a warning on the row, so a dead shortcut isn't silent (issue #45).
     @Published private(set) var unregisteredInputHotkeyIDs: Set<String> = []
@@ -416,7 +420,7 @@ final class AppModel: ObservableObject {
         reconcileXDRPowerAutomation()  // Issue #35: watch power only if an XDR battery rule is armed
         if settings.displayNotificationsEnabled { NotificationDelivery.requestAuthorization() }  // Batch-2 #5
         #if DEBUG
-        FileHandle.standardError.write(Data("Global hotkeys registered: \(hotKeys.count)\n".utf8))
+        FileHandle.standardError.write(Data("Global hotkeys registered: \(hotKeys.count + inputHotKeys.count)\n".utf8))
         #endif
         Task {
             await setUpRegistry()
@@ -4402,32 +4406,37 @@ final class AppModel: ObservableObject {
     /// registry, mapping each to its handler. Reconnect-All honours the existing enable toggle.
     private func registerHotkeys() {
         hotKeys.removeAll()
+        inputHotKeys.removeAll()
         let registry = settings.hotkeyShortcuts.mergedWithDefaults()
-        var nextID: UInt32 = 1
         for action in HotkeyAction.allCases {
             guard let binding = registry.binding(for: action) else { continue }
             if action == .reconnectAll && !settings.reconnectAllHotkeyEnabled { continue }
-            if let hotkey = GlobalHotKey(keyCode: binding.keyCode, modifiers: binding.modifiers,
-                                         id: nextID, action: hotkeyHandler(for: action)) {
+            if let hotkey = register(binding, recovery: action == .reconnectAll, handler: hotkeyHandler(for: action)) {
                 hotKeys.append(hotkey)
             }
-            nextID += 1
         }
         var unregistered: Set<String> = []
         for entry in registry.inputSwitchBindings {
-            if let hotkey = GlobalHotKey(keyCode: entry.binding.keyCode, modifiers: entry.binding.modifiers,
-                                         id: nextID, action: inputSwitchHotkeyHandler(for: entry)) {
-                hotKeys.append(hotkey)
-            } else {
-                unregistered.insert(entry.id)
-            }
-            nextID += 1
+            inputHotKeys[entry.id] = registerInputHotkey(entry)
+            if inputHotKeys[entry.id] == nil { unregistered.insert(entry.id) }
         }
-        if unregistered != unregisteredInputHotkeyIDs { unregisteredInputHotkeyIDs = unregistered }
+        unregisteredInputHotkeyIDs = unregistered
     }
 
-    private func inputSwitchHotkeyHandler(for entry: InputSwitchBinding) -> () -> Void {
-        { [weak self] in Task { await self?.switchInputByHotkey(entry) } }
+    private func register(_ binding: KeyBinding, recovery: Bool = false,
+                          handler: @escaping () -> Void) -> GlobalHotKey? {
+        defer { nextHotkeyID &+= 1 }
+        return GlobalHotKey(keyCode: binding.keyCode, modifiers: binding.modifiers, id: nextHotkeyID) { [weak self] in
+            if !recovery, let record = self?.inputShortcutRecorder {
+                record(binding)
+            } else {
+                handler()
+            }
+        }
+    }
+
+    private func registerInputHotkey(_ entry: InputSwitchBinding) -> GlobalHotKey? {
+        register(entry.binding) { [weak self] in Task { await self?.switchInputByHotkey(entry) } }
     }
 
     private func hotkeyHandler(for action: HotkeyAction) -> () -> Void {
@@ -4453,29 +4462,25 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Adds (or replaces, matching by id) an input-switch hotkey binding (todo 4), persists it, and
-    /// re-registers every hotkey immediately so the new chord takes effect without a relaunch.
-    func addInputSwitchHotkey(_ entry: InputSwitchBinding) {
-        var updatedRegistry = settings.hotkeyShortcuts
-        updatedRegistry.addInputSwitchBinding(entry)
-        settings.hotkeyShortcuts = updatedRegistry
+    /// Claim the new chord before releasing the old one. A rejected registration leaves both
+    /// the saved settings and the working shortcut intact. Recovery never needs re-registration.
+    func saveInputSwitchHotkey(_ entry: InputSwitchBinding) -> Bool {
+        var registry = settings.hotkeyShortcuts
+        guard registry.inputShortcutIssue(entry.binding, editing: entry.id) == nil,
+              let hotkey = registerInputHotkey(entry) else { return false }
+        inputHotKeys[entry.id] = hotkey
+        unregisteredInputHotkeyIDs.remove(entry.id)
+        registry.addInputSwitchBinding(entry)
+        settings.hotkeyShortcuts = registry
         persistSettings()
-        registerHotkeys()
+        return true
     }
 
-    /// Removes an input-switch hotkey binding, persists, and re-registers.
     func removeInputSwitchHotkey(id: String) {
-        var updatedRegistry = settings.hotkeyShortcuts
-        updatedRegistry.removeInputSwitchBinding(id: id)
-        settings.hotkeyShortcuts = updatedRegistry
+        inputHotKeys[id] = nil
+        unregisteredInputHotkeyIDs.remove(id)
+        settings.hotkeyShortcuts.removeInputSwitchBinding(id: id)
         persistSettings()
-        registerHotkeys()
-    }
-
-    /// True if `combo` is already claimed by any registered hotkey (fixed action or input-switch)
-    /// other than `excludingInputSwitchID` — the settings UI's pre-save conflict check.
-    func inputSwitchHotkeyConflicts(_ combo: KeyBinding, excludingInputSwitchID: String?) -> Bool {
-        settings.hotkeyShortcuts.inputSwitchBindingConflicts(combo, excludingInputSwitchID: excludingInputSwitchID)
     }
 
     /// Makes the next active display the main display (wraps around).

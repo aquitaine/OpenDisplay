@@ -104,6 +104,11 @@ no Dock icon.
 - **Input-switch hotkeys** — bind a global chord to "this monitor, that input" and jump a
   KVM-shared display to your Mac without touching its buttons; bindings follow the physical
   monitor (EDID identity), not the port, and confirm on-screen.
+  In **Settings → Health & Recovery → Input hotkeys**, add a binding or click the pencil.
+  Pick a ⌃⌥⌘1–9 preset or click **Record…** and press a key with Control, Option, or Command.
+  Esc cancels recording. Shortcuts are global, so choose a combination you don't use elsewhere.
+  macOS may consume system shortcuts such as Command + grave before OpenDisplay sees them.
+  ⌃⌥⌘R stays reserved for Reconnect All Displays.
 - **Automation** — an `opendisplay` CLI and Shortcuts/Siri intents drive the same
   safety-checked, audited path as the UI — including `lux` (ambient-light readout), `lid`,
   and `listen`, a line-delimited JSON stream of brightness and display events for scripting.

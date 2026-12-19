@@ -63,10 +63,8 @@ final class GlobalHotKey {
         let registerStatus = RegisterEventHotKey(
             keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef
         )
-        guard registerStatus == noErr else {
-            if let eventHandler { RemoveEventHandler(eventHandler) }
-            return nil
-        }
+        // A failed fully initialized instance also runs deinit, which removes the handler once.
+        guard registerStatus == noErr else { return nil }
     }
 
     deinit {

@@ -110,7 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // settings UI. Intercept the shortcut before the scene sees it and open OUR Settings window —
         // the same one the menu's gear opens. (`SettingsSceneRedirect` backstops non-keyboard paths.)
         settingsKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+            guard self?.model.inputShortcutRecorder == nil,
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   event.charactersIgnoringModifiers == "," else { return event }
             self?.showSettings()
             return nil
