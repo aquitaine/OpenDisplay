@@ -21,7 +21,8 @@ struct BrightnessControlPicker: View {
             .labelsHidden().pickerStyle(.segmented).frame(width: 190)
         }
         if model.prefersSoftwareBrightness(display) {
-            Text("Uses the Software dimming level. Returning to Auto may remove dimming and brighten the screen.")
+            Text("100% removes software dimming. It does not raise hardware brightness or boost HDR. "
+                 + "Returning to Auto may brighten the screen.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .padding(.horizontal, 10).fixedSize(horizontal: false, vertical: true)
         }

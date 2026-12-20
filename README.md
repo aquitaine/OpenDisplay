@@ -105,6 +105,9 @@ no Dock icon.
   select **Software** under **Brightness control** in its display settings. The menu,
   settings and brightness keys then share the Software dimming level. Volume and input
   stay on DDC. The choice persists per display, but the dim level resets on quit.
+  At 100%, Software applies no additional dimming. It cannot raise the monitor's
+  hardware brightness or boost SDR content in HDR mode. If the desktop still looks
+  dim, compare the same window with OpenDisplay closed and HDR unchanged.
   Returning to **Auto** may remove dimming when hardware control is detected.
 - **Input-switch hotkeys** — bind a global chord to "this monitor, that input" and jump a
   KVM-shared display to your Mac without touching its buttons; bindings follow the physical
