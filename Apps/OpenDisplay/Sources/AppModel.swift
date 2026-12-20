@@ -1134,6 +1134,9 @@ final class AppModel: ObservableObject {
     /// reassigns a cache when it actually has a stale key, to avoid needless UI invalidation.
     private func pruneControlCaches(to ids: Set<DisplayRecordID>) {
         if !brightness.keys.allSatisfy(ids.contains) { brightness = brightness.filter { ids.contains($0.key) } }
+        #if !PUBLIC_API_ONLY
+        pruneSystemBrightness(to: ids)
+        #endif
         if !brightnessMethod.keys.allSatisfy(ids.contains) { brightnessMethod = brightnessMethod.filter { ids.contains($0.key) } }
         if !ddcControlLevel.keys.allSatisfy(ids.contains) { ddcControlLevel = ddcControlLevel.filter { ids.contains($0.key) } }
         if !colorPreset.keys.allSatisfy(ids.contains) { colorPreset = colorPreset.filter { ids.contains($0.key) } }
@@ -1195,6 +1198,14 @@ final class AppModel: ObservableObject {
         displays = snapshot.observations.sorted { $0.recordID.rawValue < $1.recordID.rawValue }
         pruneControlCaches(to: Set(displays.map(\.recordID)))
         #if !PUBLIC_API_ONLY
+        if sessionGate.permitsAutomaticDisplayActions {
+            for display in displays where display.isActive && display.displayClass == .external {
+                let wasSystem = usesSystemBrightness(display)
+                if !resolveSystemBrightness(display), wasSystem {
+                    Task { await refreshBrightness(for: display) }
+                }
+            }
+        }
         reconcileGroupBrightnessLoop()
         #endif
         // The trigger window has just been re-fitted (or dropped) for the new topology; the boost
@@ -1270,23 +1281,109 @@ final class AppModel: ObservableObject {
     @Published private var softwareBrightness = SoftwareBrightnessOverrides(
         savedIDs: UserDefaults.standard.stringArray(forKey: "OpenDisplaySoftwareBrightnessIDs") ?? [])
 
+    // Keep preferences across reconnects, but never persist a CG display ID or a detected route.
+    @Published private var manualSystemIDs = Set(
+        UserDefaults.standard.stringArray(forKey: "OpenDisplaySystemBrightnessIDs") ?? [])
+    @Published private var systemBrightnessIDs: [DisplayRecordID: CGDirectDisplayID] = [:]
+    @Published private(set) var systemBrightnessNote: [DisplayRecordID: String] = [:]
+
+    private func pruneSystemBrightness(to ids: Set<DisplayRecordID>) {
+        for id in Array(systemBrightnessIDs.keys) where !ids.contains(id) {
+            systemBrightnessIDs[id] = nil
+            nativeTargets[id] = nil
+        }
+        for id in Array(systemBrightnessNote.keys) where !ids.contains(id) {
+            systemBrightnessNote[id] = nil
+        }
+    }
+
+    func externalBrightnessMode(_ display: DisplayObservation) -> ExternalBrightnessMode {
+        guard display.displayClass != .builtIn else { return .auto }
+        if prefersSoftwareBrightness(display) { return .software }
+        return manualSystemIDs.contains(display.recordID.rawValue) ? .system : .auto
+    }
+
+    func usesSystemBrightness(_ display: DisplayObservation) -> Bool {
+        guard let cgID = display.cgDisplayID else { return false }
+        return systemBrightnessIDs[display.recordID] == cgID
+    }
+
     func prefersSoftwareBrightness(_ display: DisplayObservation) -> Bool {
         softwareBrightness.applies(to: display.recordID.rawValue, isBuiltIn: display.displayClass == .builtIn)
     }
 
-    func setSoftwareBrightness(_ enabled: Bool, for display: DisplayObservation) {
+    private func overridesDDC(_ display: DisplayObservation) -> Bool {
+        usesSystemBrightness(display) || prefersSoftwareBrightness(display)
+    }
+
+    private func systemLevel(_ display: DisplayObservation, mode: ExternalBrightnessMode) -> Float? {
+        guard display.displayClass == .external, display.isActive, let cgID = display.cgDisplayID,
+              mode != .software, CGDisplayVendorNumber(cgID) != Self.appleDisplayVendorID else { return nil }
+        let hdr = brightnessControl.isHDREnabled(for: cgID)
+        guard hdr || mode == .system else { return nil }
+        let canChange = brightnessControl.canChangeBrightness(for: cgID)
+        let level = canChange ? brightnessControl.brightness(for: cgID) : nil
+        return mode.usesDisplayServices(hdrEnabled: hdr, canChange: canChange, level: level) ? level : nil
+    }
+
+    /// Runs on demand, including before the first key press. Do not send a discovery write.
+    @discardableResult
+    private func resolveSystemBrightness(_ display: DisplayObservation) -> Bool {
         let id = display.recordID
-        guard display.displayClass != .builtIn, enabled != prefersSoftwareBrightness(display) else { return }
-        softwareBrightness.set(enabled, for: id.rawValue)
-        if enabled {
+        let mode = externalBrightnessMode(display)
+        guard let cgID = display.cgDisplayID, let value = systemLevel(display, mode: mode) else {
+            if systemBrightnessIDs[id] != nil {
+                systemBrightnessIDs[id] = nil
+                nativeTargets[id] = nil
+                brightnessMethod[id] = nil
+                systemBrightnessNote[id] = nil
+            }
+            if mode == .system {
+                systemBrightnessNote[id] = "System brightness unavailable. Using Auto until it returns."
+            }
+            return false
+        }
+        if !usesSystemBrightness(display) {
+            systemBrightnessIDs[id] = cgID
             ddcTarget[id] = nil
             clearWriteIgnored(ExternalDisplayDDC.Feature.brightness.rawValue, id: id)
+            clearBrightnessDim(id: id, cgID: cgID)
+            brightnessMethod[id] = .native
+            systemBrightnessNote[id] = nil
+        }
+        if nativeWriters[id] == nil, brightness[id] != value { brightness[id] = value }
+        return true
+    }
+
+    func selectBrightnessMode(_ mode: ExternalBrightnessMode, for display: DisplayObservation) {
+        let id = display.recordID
+        guard display.displayClass != .builtIn, display.isActive else { return }
+        if mode == .system, systemLevel(display, mode: mode) == nil {
+            systemBrightnessNote[id] = "No system brightness control for this display. Try Auto or Software."
+            return
+        }
+        systemBrightnessNote[id] = nil
+        if mode == .system { manualSystemIDs.insert(id.rawValue) } else { manualSystemIDs.remove(id.rawValue) }
+        softwareBrightness.set(mode == .software, for: id.rawValue)
+        UserDefaults.standard.set(manualSystemIDs.sorted(), forKey: "OpenDisplaySystemBrightnessIDs")
+        UserDefaults.standard.set(softwareBrightness.savedIDs, forKey: "OpenDisplaySoftwareBrightnessIDs")
+        nativeTargets[id] = nil
+        ddcTarget[id] = nil
+        clearWriteIgnored(ExternalDisplayDDC.Feature.brightness.rawValue, id: id)
+        if resolveSystemBrightness(display) { return }
+        if mode == .software {
             brightnessMethod[id] = .software
             brightness[id] = softwareDim[id] ?? 1
         } else {
+            brightnessMethod[id] = nil
             Task { await refreshBrightness(for: display) }
         }
-        UserDefaults.standard.set(softwareBrightness.savedIDs, forKey: "OpenDisplaySoftwareBrightnessIDs")
+    }
+
+    private func brightnessRoute(_ display: DisplayObservation) -> BrightnessMethod {
+        if prefersSoftwareBrightness(display) { return .software }
+        if resolveSystemBrightness(display) { return .native }
+        return brightnessMethod[display.recordID] ?? (display.displayClass == .builtIn ? .native : .hardware)
     }
     #endif
 
@@ -1313,6 +1410,9 @@ final class AppModel: ObservableObject {
 
     private func brightnessBeforeKeyPress(_ display: DisplayObservation) -> Float {
         let id = display.recordID
+        #if !PUBLIC_API_ONLY
+        if resolveSystemBrightness(display) { return brightness[id] ?? 0.5 }
+        #endif
         if useSoftwareOverride(display) { return softwareDim[id] ?? 1 }
         return brightness[id] ?? 0.5
     }
@@ -1326,6 +1426,7 @@ final class AppModel: ObservableObject {
         guard let cgID = observation.cgDisplayID else { return }
         let id = observation.recordID
         #if !PUBLIC_API_ONLY
+        if resolveSystemBrightness(observation) { return }
         if prefersSoftwareBrightness(observation) {
             brightnessMethod[id] = .software
             brightness[id] = softwareDim[id] ?? 1
@@ -1333,7 +1434,7 @@ final class AppModel: ObservableObject {
         }
         // Apple's own externals (Pro Display XDR, Studio Display) have no DDC; their backlight is
         // driven through DisplayServices exactly like the built-in panel, so they take the native
-        // route too. Third-party monitors do NOT, even when the framework claims them: an LG
+        // route too. Third-party SDR monitors stay on DDC in Auto: an LG
         // ultrawide was measured answering "can change", accepting writes and reading them back
         // while its real backlight (DDC) never moved. Trusting that would take a working DDC
         // slider and make it do nothing.
@@ -1344,7 +1445,7 @@ final class AppModel: ObservableObject {
         if nativeCapable, let value = await Task.detached(priority: .userInitiated, operation: {
             control.brightness(for: cgID)
         }).value {
-            guard !prefersSoftwareBrightness(observation) else { return }
+            guard !overridesDDC(observation) else { return }
             clearBrightnessDim(id: id, cgID: cgID)
             brightness[id] = value
             brightnessMethod[id] = .native
@@ -1358,10 +1459,10 @@ final class AppModel: ObservableObject {
             // recheck token), so consuming it and then bailing on a nil controller would silently
             // push hardware rediscovery a whole recheck interval further out.
             let vcp = ExternalDisplayDDC.Feature.brightness.rawValue
-            guard !prefersSoftwareBrightness(observation) else { return }
+            guard !overridesDDC(observation) else { return }
             if ddcProbe[id, default: DDCProbeTracker()].admitProbe(vcp) {
                 let sample = await controller.read(vcp: vcp)
-                guard !prefersSoftwareBrightness(observation) else { return }
+                guard !overridesDDC(observation) else { return }
                 if let reading = sample, reading.max > 0 {
                     ddcProbe[id, default: DDCProbeTracker()].recordSuccess(vcp)
                     // Hardware brightness just (re)appeared — lift any leftover software-gamma dim
@@ -1378,6 +1479,7 @@ final class AppModel: ObservableObject {
                 ddcProbe[id, default: DDCProbeTracker()].recordFailure(vcp)
             }
         }
+        guard !overridesDDC(observation) else { return }
         #endif
         // Universal fallback: software gamma is public Core Graphics and works on every display.
         brightnessMethod[id] = .software
@@ -1412,7 +1514,14 @@ final class AppModel: ObservableObject {
         let id = observation.recordID
         // Reading a monitor is bus traffic: not ours to make while another user has the console.
         guard sessionGate.permitsAutomaticDisplayActions, let cgID = observation.cgDisplayID,
-              let method = brightnessMethod[id], !brightnessWriteInFlight(id) else { return }
+              !brightnessWriteInFlight(id) else { return }
+        let wasSystem = usesSystemBrightness(observation)
+        if resolveSystemBrightness(observation) { return }
+        if wasSystem {
+            await refreshBrightness(for: observation)
+            return
+        }
+        guard let method = brightnessMethod[id] else { return }
         let before = brightness[id]
         let level: Float?
         switch method {
@@ -1472,6 +1581,11 @@ final class AppModel: ObservableObject {
     /// The caption for a display's brightness slider ("Hardware · DDC", "Software · gamma"), or nil for
     /// native control where no qualifier is needed.
     func brightnessCaption(for observation: DisplayObservation) -> String? {
+        #if !PUBLIC_API_ONLY
+        if usesSystemBrightness(observation) {
+            return externalBrightnessMode(observation) == .auto ? "macOS · HDR" : "macOS · DisplayServices"
+        }
+        #endif
         if useSoftwareOverride(observation) { return "Software · " + settings.dimmingMethod.rawValue }
         return brightnessMethod[observation.recordID]?.caption
     }
@@ -1491,12 +1605,12 @@ final class AppModel: ObservableObject {
                        origin: GroupSyncPolicy.ManualWrite.Origin = .slider) {
         guard let cgID = observation.cgDisplayID else { return }
         let id = observation.recordID
-        brightness[id] = value
         #if PUBLIC_API_ONLY
+        brightness[id] = value
         let method = BrightnessMethod.software
         #else
-        let method: BrightnessMethod = prefersSoftwareBrightness(observation)
-            ? .software : (brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : .hardware))
+        let method = brightnessRoute(observation)
+        brightness[id] = value
         #endif
         switch method {
         case .native:
@@ -1581,6 +1695,15 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func recordSystemWrite(id: DisplayRecordID, accepted: Bool, requested: Float, actual: Float?) {
+        switch SystemBrightnessCheck.result(accepted: accepted, requested: requested, actual: actual) {
+        case .rejected: systemBrightnessNote[id] = "macOS rejected the write. Try Software."
+        case .unavailable: systemBrightnessNote[id] = "Could not read the macOS level after writing."
+        case .different: systemBrightnessNote[id] = "macOS returned a different brightness level."
+        case .matched: systemBrightnessNote[id] = "macOS confirmed the requested brightness level."
+        }
+    }
+
     /// Serialize native writes and baseline their readback so polling never echoes our own work.
     private func writeNativeBrightness(_ value: Float, for observation: DisplayObservation) {
         guard let cgID = observation.cgDisplayID else { return }
@@ -1593,10 +1716,26 @@ final class AppModel: ObservableObject {
             let control = brightnessControl
             var sample: Float?
             while let target = nativeTargets.removeValue(forKey: id) {
-                sample = await Task.detached(priority: .userInitiated) {
-                    control.setBrightness(target, for: cgID)
-                    return control.brightness(for: cgID)
+                guard displays.contains(where: {
+                    $0.recordID == id && $0.cgDisplayID == cgID && $0.isActive
+                }) else { break }
+                let system = usesSystemBrightness(observation)
+                if observation.displayClass == .external && CGDisplayVendorNumber(cgID) != Self.appleDisplayVendorID
+                    && !system { break }
+                let needsHDR = system && externalBrightnessMode(observation) == .auto
+                let result = await Task.detached(priority: .userInitiated) {
+                    let allowed = !system || (control.canChangeBrightness(for: cgID)
+                        && (!needsHDR || control.isHDREnabled(for: cgID)))
+                    let accepted = allowed && control.setBrightness(target, for: cgID)
+                    if system && accepted { try? await Task.sleep(nanoseconds: 90_000_000) }
+                    return (accepted, control.brightness(for: cgID))
                 }.value
+                sample = result.1
+                guard system, nativeTargets[id] == nil, usesSystemBrightness(observation),
+                      displays.contains(where: { $0.recordID == id && $0.cgDisplayID == cgID && $0.isActive })
+                else { continue }
+                if let level = SystemBrightnessCheck.valid(sample) { brightness[id] = level }
+                recordSystemWrite(id: id, accepted: result.0, requested: target, actual: sample)
             }
             nativeMonitors[id, default: BrightnessMonitor()].endWrite(value: sample)
             nativeWriters[id] = nil
@@ -1655,8 +1794,8 @@ final class AppModel: ObservableObject {
         #if PUBLIC_API_ONLY
         let method = BrightnessMethod.software
         #else
-        let method: BrightnessMethod = prefersSoftwareBrightness(observation)
-            ? .software : (brightnessMethod[id] ?? (observation.displayClass == .builtIn ? .native : .hardware))
+        let method = brightnessRoute(observation)
+        brightness[id] = value
         #endif
         switch method {
         case .native:
@@ -1852,7 +1991,7 @@ final class AppModel: ObservableObject {
         guard retryAvailable, let current = await ddcController(for: observation),
               current !== controller else { return false }
         if vcp == ExternalDisplayDDC.Feature.brightness.rawValue,
-           prefersSoftwareBrightness(observation) { return false }
+           overridesDDC(observation) { return false }
         retryAvailable = false
         controller = current
         return await controller.write(vcp: vcp, value)
@@ -1876,7 +2015,7 @@ final class AppModel: ObservableObject {
             case .cancelled: return  // pruned: the map entry is already gone, don't touch state
             case .superseded: continue  // a newer target arrived; write it, verify that one instead
             case .reading(let reading):
-                guard !prefersSoftwareBrightness(observation) else { break }
+                guard !overridesDDC(observation) else { break }
                 let outcome = DDCWriteVerification.outcome(
                     target: lastTarget, readback: reading?.current, tolerance: 1)
                 noteWriteVerification(outcome, vcp: vcp, id: id)
@@ -2626,7 +2765,7 @@ final class AppModel: ObservableObject {
     /// manual-change note — this is the machine's hand, not the user's. (`setBrightness` is the
     /// user funnel and does both.)
     private func applyAdaptiveBrightness(_ value: Float, for observation: DisplayObservation) {
-        guard !prefersSoftwareBrightness(observation) else { return }
+        guard !overridesDDC(observation) else { return }
         let id = observation.recordID
         brightness[id] = value  // keep the visible slider honest
         ddcTarget[id] = Int((value * Float(brightnessMax[id] ?? 100)).rounded())

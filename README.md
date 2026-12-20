@@ -101,7 +101,11 @@ no Dock icon.
   built-in panel, and independent recovery (menu, a global hotkey, and a separate rescue app).
 - **Scenes** — save a display arrangement and re-apply it later.
 - **Black Out** and **software dimming** on any display.
-- If an external monitor ignores DDC brightness changes (for example with HDR enabled),
+- In the full build, **Auto** uses the macOS brightness slider on third-party external
+  displays only while HDR is active and DisplayServices provides a valid, adjustable level.
+  Otherwise normal DDC discovery and software fallback apply. **macOS** explicitly selects
+  system brightness when available. Readback alone cannot prove a panel changed.
+  The selection is saved per display. If a monitor ignores hardware brightness changes,
   select **Software** under **Brightness control** in its display settings. The menu,
   settings and brightness keys then share the Software dimming level. Volume and input
   stay on DDC. The choice persists per display, but the dim level resets on quit.
