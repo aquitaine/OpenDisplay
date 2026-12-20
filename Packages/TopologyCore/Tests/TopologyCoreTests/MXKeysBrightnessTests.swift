@@ -14,11 +14,12 @@ final class MXKeysBrightnessTests: XCTestCase {
         var ignoreWrites = false
         var disconnect = false
 
-        func exchange(_ request: [UInt8]) throws -> [UInt8] {
+        func exchange(_ operation: MXKeysBrightness.Operation, _ request: [UInt8]) throws -> [UInt8] {
             XCTAssertEqual(request.count, 20)
             XCTAssertEqual(Array(request.prefix(2)), [0x11, 0xFF])
             var reply = request
             if request[2] == 0 {
+                XCTAssertEqual(operation, .discover)
                 XCTAssertEqual(Array(request[3...5]), [0x0D, 0x1B, 0x04])
                 reply[4...6] = [index, 0, version]
                 return reply
@@ -29,9 +30,11 @@ final class MXKeysBrightnessTests: XCTestCase {
             if disconnect && !writes.isEmpty { throw Failure.invalidReply }
             switch request[3] {
             case 0x2D:
+                XCTAssertEqual(operation, .read(control))
                 reply[6] = value
                 reply[8] = remap == 0 && value == 1 ? control : remap
             case 0x3D:
+                XCTAssertEqual(operation, .write(control))
                 writes.append(request)
                 if !ignoreWrites { flags[control] = request[6] & 1 }
                 if loseSecondReply && writes.count == 2 { throw Failure.invalidReply }
@@ -51,7 +54,7 @@ final class MXKeysBrightnessTests: XCTestCase {
             [0x08, 0x2D, 0, 199, 0, 0, 0], [0x08, 0x2D, 0, 200, 0, 0, 0]
         ]
         var cursor = replies.makeIterator()
-        let changed = try MXKeysBrightness.setRoute(.native) { _ in
+        let changed = try MXKeysBrightness.setRoute(.native) { _, _ in
             guard let payload = cursor.next() else { throw Failure.invalidReply }
             return [0x11, 0xFF] + payload + Array(repeating: 0, count: 18 - payload.count)
         }
@@ -95,7 +98,10 @@ final class MXKeysBrightnessTests: XCTestCase {
         let keyboard = Keyboard()
         keyboard.loseSecondReply = true
         XCTAssertThrowsError(try MXKeysBrightness.setRoute(.native, exchange: keyboard.exchange)) {
-            XCTAssertEqual($0 as? Failure, .rolledBack)
+            guard case MXKeysBrightness.RecoveryFailure.rolledBack(let cause) = $0 else {
+                return XCTFail("Unexpected recovery result: \($0)")
+            }
+            XCTAssertEqual(cause as? Failure, .invalidReply)
         }
         XCTAssertEqual(keyboard.flags, [199: 1, 200: 1])
     }
@@ -104,7 +110,10 @@ final class MXKeysBrightnessTests: XCTestCase {
         let keyboard = Keyboard()
         keyboard.ignoreWrites = true
         XCTAssertThrowsError(try MXKeysBrightness.setRoute(.native, exchange: keyboard.exchange)) {
-            XCTAssertEqual($0 as? Failure, .rolledBack)
+            guard case MXKeysBrightness.RecoveryFailure.rolledBack(let cause) = $0 else {
+                return XCTFail("Unexpected recovery result: \($0)")
+            }
+            XCTAssertEqual(cause as? Failure, .verificationMismatch)
         }
     }
 
@@ -112,7 +121,33 @@ final class MXKeysBrightnessTests: XCTestCase {
         let keyboard = Keyboard()
         keyboard.disconnect = true
         XCTAssertThrowsError(try MXKeysBrightness.setRoute(.native, exchange: keyboard.exchange)) {
-            XCTAssertEqual($0 as? Failure, .unverified)
+            guard case MXKeysBrightness.RecoveryFailure.unverified(let cause) = $0 else {
+                return XCTFail("Unexpected recovery result: \($0)")
+            }
+            XCTAssertEqual(cause as? Failure, .invalidReply)
         }
+    }
+
+    func testErrorReportMustBelongToOutstandingRequest() {
+        let request: [UInt8] = [17, 255, 8, 0x2D, 0, 199] + Array(repeating: 0, count: 14)
+        let reply: [UInt8] = [17, 255, 255, 8, 0x2D, 7] + Array(repeating: 0, count: 14)
+        XCTAssertEqual(MXKeysBrightness.errorCode(reply, request: request), 7)
+        XCTAssertFalse(MXKeysBrightness.matches(reply, request: request))
+        XCTAssertNil(MXKeysBrightness.errorCode([], request: request))
+        XCTAssertNil(MXKeysBrightness.errorCode(reply, request: []))
+        for index in 0...4 {
+            var unrelated = reply
+            unrelated[index] ^= 1
+            XCTAssertNil(MXKeysBrightness.errorCode(unrelated, request: request))
+        }
+    }
+
+    func testPreflightFailureDoesNotTriggerRollbackOrWrites() {
+        let keyboard = Keyboard()
+        XCTAssertThrowsError(try MXKeysBrightness.setRoute(.native) { operation, request in
+            if operation == .read(200) { throw Failure.invalidReply }
+            return try keyboard.exchange(operation, request)
+        }) { XCTAssertEqual($0 as? Failure, .invalidReply) }
+        XCTAssertTrue(keyboard.writes.isEmpty)
     }
 }

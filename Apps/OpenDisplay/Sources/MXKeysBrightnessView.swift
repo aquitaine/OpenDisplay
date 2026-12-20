@@ -23,20 +23,53 @@ final class MXKeysController: ObservableObject {
                 if result.changed { undoConnection = result.connection }
                 message = "Both keys reported native brightness mode. Try the brightness keys now."
             }
-        } catch MXKeysDevice.Failure.noSingleKeyboard {
-            message = "Connect exactly one supported MX Keys over Bluetooth and try again."
-        } catch MXKeysDevice.Failure.connectionChanged {
-            message = "The keyboard connection changed. Restart Options+ to reapply its assignments."
-        } catch MXKeysBrightness.Failure.incompatibleMapping {
-            message = "Unexpected key assignments or reporting flags. No changes made."
-        } catch MXKeysBrightness.Failure.unsupported {
-            message = "This keyboard does not report the supported HID++ feature version."
-        } catch MXKeysBrightness.Failure.rolledBack {
-            message = "The change failed. Both keys were verified in their previous mode."
-        } catch MXKeysBrightness.Failure.unverified {
-            message = "Could not verify both keys. Restart Options+ to reapply its assignments."
+        } catch MXKeysBrightness.RecoveryFailure.rolledBack(let cause) {
+            message = Self.detail(cause) + " Both previous key settings were restored and verified."
+        } catch MXKeysBrightness.RecoveryFailure.unverified(let cause) {
+            message = Self.detail(cause) + " Could not verify both keys. Restart Options+ to reapply its assignments."
         } catch {
-            message = "Could not read the keyboard. Check input permissions, wake the keyboard and try again."
+            message = Self.detail(error)
+        }
+    }
+
+    private static func detail(_ error: Error) -> String {
+        switch error {
+        case MXKeysDevice.Failure.noSingleKeyboard:
+            return "Connect exactly one supported MX Keys over Bluetooth and try again."
+        case MXKeysDevice.Failure.connectionChanged:
+            return "Keyboard connection changed. Restart Options+ to reapply its assignments."
+        case MXKeysDevice.Failure.noRunLoop:
+            return "Could not start the keyboard response loop."
+        case MXKeysDevice.Failure.open(let status):
+            return "Could not open MX Keys (IOKit \(hex(status))). Check Input Monitoring for OpenDisplay."
+        case MXKeysDevice.Failure.send(let operation, let status):
+            return "Could not send HID++ request to \(operation.label) (IOKit \(hex(status)))."
+        case MXKeysDevice.Failure.timeout(let operation):
+            return "No HID++ reply within 1.5 s while trying to \(operation.label). Wake the keyboard and retry."
+        case MXKeysDevice.Failure.rejected(let operation, let code):
+            return "Keyboard rejected the request to \(operation.label) (HID++ \(String(format: "0x%02X", code)))."
+        case MXKeysBrightness.Failure.incompatibleMapping:
+            return "Unexpected key assignments or reporting flags. No changes made."
+        case MXKeysBrightness.Failure.unsupported:
+            return "This keyboard does not report the supported HID++ feature version."
+        case MXKeysBrightness.Failure.verificationMismatch:
+            return "The keyboard did not confirm the requested brightness mode."
+        default:
+            return "Unexpected HID++ response from MX Keys."
+        }
+    }
+
+    private static func hex(_ status: Int32) -> String {
+        String(format: "0x%08X", UInt32(bitPattern: status))
+    }
+}
+
+private extension MXKeysBrightness.Operation {
+    var label: String {
+        switch self {
+        case .discover: "discover the brightness controls"
+        case .read(let control): "read CID \(control)"
+        case .write(let control): "write CID \(control)"
         }
     }
 }
@@ -61,7 +94,7 @@ struct MXKeysBrightnessView: View {
                         if controller.busy { ProgressView().controlSize(.small) }
                     }
                     .disabled(controller.busy)
-                    if let message = controller.message { Text(message) }
+                    if let message = controller.message { Text(message).textSelection(.enabled) }
                 }
                 .font(.caption)
                 .frame(maxWidth: .infinity, alignment: .leading)

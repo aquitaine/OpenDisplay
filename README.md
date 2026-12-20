@@ -171,7 +171,9 @@ Then click the display glyph in the menu bar. Two optional one-time steps:
     Use **Undo** on the same connection before quitting, or restart Options+ to reapply
     its settings. You may need to repeat the action after reconnecting the keyboard or
     restarting Options+. If the keyboard is unavailable, wake it, leave any secure input
-    field and try again. No background polling or Options+ profile changes are involved.
+    field and try again. If the keys already work, skip this step. For a failed attempt,
+    copy the message below the button, including the operation, IOKit or HID++ code
+    if present, and any rollback result. No keyboard input or device IDs are logged.
 - **Start at login** — turn on **Launch at login** in *Settings → Health & Recovery →
   Behavior* if you want it always available.
 

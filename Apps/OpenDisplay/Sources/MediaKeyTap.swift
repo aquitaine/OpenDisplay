@@ -26,11 +26,6 @@ final class MediaKeyTap {
         self.handler = handler
     }
 
-    var isEnabled: Bool {
-        guard let eventTap else { return false }
-        return CGEvent.tapIsEnabled(tap: eventTap)
-    }
-
     /// Whether the process currently holds the Accessibility (TCC) grant the tap needs.
     static var isAccessibilityTrusted: Bool { AXIsProcessTrusted() }
 

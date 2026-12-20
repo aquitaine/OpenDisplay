@@ -542,12 +542,9 @@ private struct HealthSection: View {
                             Button("Open Accessibility Settings\u{2026}") { openAccessibilitySettings() }
                                 .controlSize(.small)
                         }
-                    } else if model.mediaKeysActive {
-                        Text("Accessibility granted — media keys are active.")
-                            .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text("Media key listener inactive. Try turning media keys off and on again.")
-                            .font(.caption).foregroundStyle(.orange)
+                        Text("Accessibility granted \u{2014} media keys are active.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
 

@@ -2,7 +2,27 @@
 /// The caller supplies one short-lived connection. No keyboard events are needed.
 public enum MXKeysBrightness {
     public enum Failure: Error, Equatable {
-        case unsupported, invalidReply, incompatibleMapping, rolledBack, unverified
+        case unsupported, invalidReply, incompatibleMapping, verificationMismatch
+    }
+
+    /// Keep the first failure even when recovery itself encounters another error.
+    public enum RecoveryFailure: Error {
+        case rolledBack(any Error)
+        case unverified(any Error)
+    }
+
+    public enum Operation: Equatable, Sendable {
+        case discover
+        case read(UInt8)
+        case write(UInt8)
+    }
+
+    /// Only match a HID++ 2.0 error for our device, feature and function/software ID.
+    public static func errorCode(_ reply: [UInt8], request: [UInt8]) -> UInt8? {
+        guard request.count == 20, reply.count == 20, reply[0] == 0x11,
+              reply[1] == request[1], reply[2] == 0xFF,
+              reply[3] == request[2], reply[4] == request[3] else { return nil }
+        return reply[5]
     }
 
     public enum Route: UInt8, Sendable {
@@ -23,22 +43,22 @@ public enum MXKeysBrightness {
     /// Returns true only for a verified change. Refuse mixed routes, non-identity mappings
     /// and other reporting flags: these can represent intentional customizations.
     @discardableResult
-    public static func setRoute(_ target: Route, exchange: ([UInt8]) throws -> [UInt8]) throws -> Bool {
-        func send(_ index: UInt8, _ function: UInt8, _ payload: [UInt8]) throws -> [UInt8] {
+    public static func setRoute(_ target: Route, exchange: (Operation, [UInt8]) throws -> [UInt8]) throws -> Bool {
+        func send(_ operation: Operation, _ index: UInt8, _ function: UInt8, _ payload: [UInt8]) throws -> [UInt8] {
             var request = header + [index, function | softwareID] + payload
             request += [UInt8](repeating: 0, count: 20 - request.count)
-            let reply = try exchange(request)
+            let reply = try exchange(operation, request)
             guard matches(reply, request: request) else { throw Failure.invalidReply }
             return reply
         }
 
         // Resolve the feature on every connection. Its index is device-specific.
-        let feature = try send(0, 0, [0x1B, 0x04])
+        let feature = try send(.discover, 0, 0, [0x1B, 0x04])
         let index = feature[4]
         guard index != 0, index != 0xFF, feature[6] == 4 else { throw Failure.unsupported }
 
         func read(_ control: UInt8) throws -> Route {
-            let reply = try send(index, 0x20, [0, control])
+            let reply = try send(.read(control), index, 0x20, [0, control])
             guard let route = Route(rawValue: reply[6]), reply[9] == 0,
                   reply[7] == 0, reply[8] == 0 || reply[8] == control else {
                 throw Failure.incompatibleMapping
@@ -49,7 +69,7 @@ public enum MXKeysBrightness {
         func write(_ control: UInt8, _ route: Route) throws {
             // Only the temporary DivertValid bit and requested value. Leave remapping and
             // all persistent reporting flags alone. Verify by reading the device separately.
-            _ = try send(index, 0x30, [0, control, 0x02 | route.rawValue, 0, 0])
+            _ = try send(.write(control), index, 0x30, [0, control, 0x02 | route.rawValue, 0, 0])
         }
 
         let original = try controls.map(read)
@@ -61,14 +81,14 @@ public enum MXKeysBrightness {
                 attempted.append(control) // A timed-out write may have reached the device.
                 try write(control, target)
             }
-            guard try controls.allSatisfy({ try read($0) == target }) else { throw Failure.invalidReply }
+            guard try controls.allSatisfy({ try read($0) == target }) else { throw Failure.verificationMismatch }
             return true
         } catch {
             for control in attempted.reversed() where (try? read(control)) == target {
                 try? write(control, original[0])
             }
-            guard (try? controls.map(read)) == original else { throw Failure.unverified }
-            throw Failure.rolledBack
+            guard (try? controls.map(read)) == original else { throw RecoveryFailure.unverified(error) }
+            throw RecoveryFailure.rolledBack(error)
         }
     }
 }

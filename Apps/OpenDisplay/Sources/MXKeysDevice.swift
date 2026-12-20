@@ -7,7 +7,11 @@ import TopologyCore
 /// worker's run loop. No persistent device monitor, exclusive open or event injection.
 enum MXKeysDevice {
     enum Failure: Error {
-        case noSingleKeyboard, connectionChanged, accessDenied, noReply
+        case noSingleKeyboard, connectionChanged, noRunLoop
+        case open(IOReturn)
+        case send(MXKeysBrightness.Operation, IOReturn)
+        case timeout(MXKeysBrightness.Operation)
+        case rejected(MXKeysBrightness.Operation, UInt8)
     }
 
     struct Result: Sendable {
@@ -38,14 +42,18 @@ enum MXKeysDevice {
         }
 
         let channel = Channel(device: device)
-        guard let loop = CFRunLoopGetCurrent() else { throw Failure.accessDenied }
+        guard let loop = CFRunLoopGetCurrent() else { throw Failure.noRunLoop }
         let mode = CFRunLoopMode.defaultMode.rawValue
         let context = Unmanaged.passUnretained(channel).toOpaque()
         IOHIDManagerRegisterInputReportCallback(manager, { context, status, _, _, reportID, bytes, length in
             guard let context, status == kIOReturnSuccess, reportID == 0x11, length == 20 else { return }
             let channel = Unmanaged<Channel>.fromOpaque(context).takeUnretainedValue()
             let reply = Array(UnsafeBufferPointer(start: bytes, count: length))
-            if MXKeysBrightness.matches(reply, request: channel.request) { channel.reply = reply }
+            guard channel.reply == nil else { return }
+            if MXKeysBrightness.matches(reply, request: channel.request)
+                || MXKeysBrightness.errorCode(reply, request: channel.request) != nil {
+                channel.reply = reply
+            }
         }, context)
         IOHIDManagerScheduleWithRunLoop(manager, loop, mode)
         defer {
@@ -54,7 +62,8 @@ enum MXKeysDevice {
             IOHIDManagerClose(manager, 0)
             withExtendedLifetime(channel) {}
         }
-        guard IOHIDManagerOpen(manager, 0) == kIOReturnSuccess else { throw Failure.accessDenied }
+        let status = IOHIDManagerOpen(manager, 0)
+        guard status == kIOReturnSuccess else { throw Failure.open(status) }
         let changed = try MXKeysBrightness.setRoute(undoConnection == nil ? .native : .diverted,
                                                     exchange: channel.exchange)
         return Result(connection: connection, changed: changed)
@@ -67,16 +76,19 @@ enum MXKeysDevice {
 
         init(device: IOHIDDevice) { self.device = device }
 
-        func exchange(_ packet: [UInt8]) throws -> [UInt8] {
+        func exchange(_ operation: MXKeysBrightness.Operation, _ packet: [UInt8]) throws -> [UInt8] {
             request = packet
             reply = nil
             let result = IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, 0x11, packet, packet.count)
-            guard result == kIOReturnSuccess else { throw Failure.accessDenied }
+            guard result == kIOReturnSuccess else { throw Failure.send(operation, result) }
             let deadline = ProcessInfo.processInfo.systemUptime + 1.5
             while reply == nil && ProcessInfo.processInfo.systemUptime < deadline {
                 CFRunLoopRunInMode(.defaultMode, 0.05, true)
             }
-            guard let reply else { throw Failure.noReply }
+            guard let reply else { throw Failure.timeout(operation) }
+            if let code = MXKeysBrightness.errorCode(reply, request: packet) {
+                throw Failure.rejected(operation, code)
+            }
             return reply
         }
     }
