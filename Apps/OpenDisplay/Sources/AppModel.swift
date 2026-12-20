@@ -1318,12 +1318,10 @@ final class AppModel: ObservableObject {
 
     private func systemLevel(_ display: DisplayObservation, mode: ExternalBrightnessMode) -> Float? {
         guard display.displayClass == .external, display.isActive, let cgID = display.cgDisplayID,
-              mode != .software, CGDisplayVendorNumber(cgID) != Self.appleDisplayVendorID else { return nil }
-        let hdr = brightnessControl.isHDREnabled(for: cgID)
-        guard hdr || mode == .system else { return nil }
+              mode == .system, CGDisplayVendorNumber(cgID) != Self.appleDisplayVendorID else { return nil }
         let canChange = brightnessControl.canChangeBrightness(for: cgID)
         let level = canChange ? brightnessControl.brightness(for: cgID) : nil
-        return mode.usesDisplayServices(hdrEnabled: hdr, canChange: canChange, level: level) ? level : nil
+        return mode.usesDisplayServices(canChange: canChange, level: level) ? level : nil
     }
 
     /// Runs on demand, including before the first key press. Do not send a discovery write.
@@ -1434,7 +1432,7 @@ final class AppModel: ObservableObject {
         }
         // Apple's own externals (Pro Display XDR, Studio Display) have no DDC; their backlight is
         // driven through DisplayServices exactly like the built-in panel, so they take the native
-        // route too. Third-party SDR monitors stay on DDC in Auto: an LG
+        // route too. Third-party monitors stay on DDC in Auto: an LG
         // ultrawide was measured answering "can change", accepting writes and reading them back
         // while its real backlight (DDC) never moved. Trusting that would take a working DDC
         // slider and make it do nothing.
@@ -1583,7 +1581,7 @@ final class AppModel: ObservableObject {
     func brightnessCaption(for observation: DisplayObservation) -> String? {
         #if !PUBLIC_API_ONLY
         if usesSystemBrightness(observation) {
-            return externalBrightnessMode(observation) == .auto ? "macOS · HDR" : "macOS · DisplayServices"
+            return "macOS · DisplayServices"
         }
         #endif
         if useSoftwareOverride(observation) { return "Software · " + settings.dimmingMethod.rawValue }
@@ -1700,7 +1698,7 @@ final class AppModel: ObservableObject {
         case .rejected: systemBrightnessNote[id] = "macOS rejected the write. Try Software."
         case .unavailable: systemBrightnessNote[id] = "Could not read the macOS level after writing."
         case .different: systemBrightnessNote[id] = "macOS returned a different brightness level."
-        case .matched: systemBrightnessNote[id] = "macOS confirmed the requested brightness level."
+        case .matched: systemBrightnessNote[id] = "macOS reported the requested value. Check the screen for a visible change."
         }
     }
 
@@ -1722,10 +1720,8 @@ final class AppModel: ObservableObject {
                 let system = usesSystemBrightness(observation)
                 if observation.displayClass == .external && CGDisplayVendorNumber(cgID) != Self.appleDisplayVendorID
                     && !system { break }
-                let needsHDR = system && externalBrightnessMode(observation) == .auto
                 let result = await Task.detached(priority: .userInitiated) {
-                    let allowed = !system || (control.canChangeBrightness(for: cgID)
-                        && (!needsHDR || control.isHDREnabled(for: cgID)))
+                    let allowed = !system || control.canChangeBrightness(for: cgID)
                     let accepted = allowed && control.setBrightness(target, for: cgID)
                     if system && accepted { try? await Task.sleep(nanoseconds: 90_000_000) }
                     return (accepted, control.brightness(for: cgID))

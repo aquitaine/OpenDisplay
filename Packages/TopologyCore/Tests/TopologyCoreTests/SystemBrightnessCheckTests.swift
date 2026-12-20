@@ -2,22 +2,21 @@
 import XCTest
 
 final class SystemBrightnessCheckTests: XCTestCase {
-    func testAutoRequiresActiveHDRAndReadableSystemBrightness() {
-        let auto = ExternalBrightnessMode.auto
-        XCTAssertTrue(auto.usesDisplayServices(hdrEnabled: true, canChange: true, level: 0))
-        XCTAssertFalse(auto.usesDisplayServices(hdrEnabled: false, canChange: true, level: 0.7))
-        XCTAssertFalse(auto.usesDisplayServices(hdrEnabled: true, canChange: false, level: 1))
-        for value: Float? in [nil, .nan, -1, 1.1] {
-            XCTAssertFalse(auto.usesDisplayServices(hdrEnabled: true, canChange: true, level: value))
+    func testThirdPartySystemBrightnessRequiresExplicitSelection() {
+        for mode in [ExternalBrightnessMode.auto, .software] {
+            XCTAssertFalse(mode.usesDisplayServices(canChange: true, level: 0.5))
         }
     }
 
-    func testManualModesOverrideAutomaticChoice() {
-        let software = ExternalBrightnessMode.software
+    func testSystemRequiresAdjustableValidLevel() {
         let system = ExternalBrightnessMode.system
-        XCTAssertFalse(software.usesDisplayServices(hdrEnabled: true, canChange: true, level: 1))
-        XCTAssertTrue(system.usesDisplayServices(hdrEnabled: false, canChange: true, level: 0.5))
-        XCTAssertFalse(system.usesDisplayServices(hdrEnabled: true, canChange: false, level: 0.5))
+        for value: Float in [0, 0.5, 1] {
+            XCTAssertTrue(system.usesDisplayServices(canChange: true, level: value))
+        }
+        XCTAssertFalse(system.usesDisplayServices(canChange: false, level: 0.5))
+        for value: Float? in [nil, .nan, .infinity, -1, 1.1] {
+            XCTAssertFalse(system.usesDisplayServices(canChange: true, level: value))
+        }
         XCTAssertEqual(ExternalBrightnessMode(rawValue: system.rawValue), system)
     }
 

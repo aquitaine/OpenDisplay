@@ -1,9 +1,8 @@
 public enum ExternalBrightnessMode: String, Sendable {
     case auto, software, system
 
-    public func usesDisplayServices(hdrEnabled: Bool, canChange: Bool, level: Float?) -> Bool {
-        guard canChange, SystemBrightnessCheck.valid(level) != nil else { return false }
-        return self == .system || (self == .auto && hdrEnabled)
+    public func usesDisplayServices(canChange: Bool, level: Float?) -> Bool {
+        self == .system && canChange && SystemBrightnessCheck.valid(level) != nil
     }
 }
 

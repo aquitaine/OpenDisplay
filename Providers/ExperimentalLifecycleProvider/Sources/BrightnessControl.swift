@@ -17,8 +17,6 @@ public struct DisplayServicesBrightnessProvider: Sendable {
     /// `(CGDirectDisplayID) -> true when the framework drives this display's backlight`.
     private typealias CanChangeFn = @convention(c) (CGDirectDisplayID) -> Bool
 
-    private typealias HDRFn = @convention(c) (CGDirectDisplayID) -> Bool
-    private let hdrFn: HDRFn?
     private let getFn: GetFn?
     private let setFn: SetFn?
     private let canChangeFn: CanChangeFn?
@@ -26,8 +24,6 @@ public struct DisplayServicesBrightnessProvider: Sendable {
     public init() {
         let handle = dlopen(
             "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)
-        let core = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_LAZY)
-        hdrFn = Self.lookup(core, "CoreDisplay_Display_IsHDRModeEnabled", as: HDRFn.self)
         getFn = Self.lookup(handle, "DisplayServicesGetBrightness", as: GetFn.self)
         setFn = Self.lookup(handle, "DisplayServicesSetBrightness", as: SetFn.self)
         canChangeFn = Self.lookup(handle, "DisplayServicesCanChangeBrightness", as: CanChangeFn.self)
@@ -36,11 +32,6 @@ public struct DisplayServicesBrightnessProvider: Sendable {
     private static func lookup<T>(_ handle: UnsafeMutableRawPointer?, _ name: String, as type: T.Type) -> T? {
         guard let handle, let symbol = dlsym(handle, name) else { return nil }
         return unsafeBitCast(symbol, to: T.self)
-    }
-
-    /// Current mode, not the EDID capability. Missing SPI never opts a display into native HDR.
-    public func isHDREnabled(for id: CGDirectDisplayID) -> Bool {
-        hdrFn?(id) ?? false
     }
 
     /// True if the brightness symbols resolved on this OS.
