@@ -15,6 +15,7 @@ final class MXKeysController: ObservableObject {
     func change(undo: Bool) async {
         guard !busy, !undo || undoConnection != nil else { return }
         showInputMonitoring = false
+        guard prepareKeyboard() else { return }
         busy = true
         message = nil
         defer { busy = false }
@@ -39,6 +40,31 @@ final class MXKeysController: ObservableObject {
         }
     }
 
+    // Called only for a confirmed action or Undo. Never resume a write from a permission callback.
+    private func prepareKeyboard() -> Bool {
+        let access: MXKeysBrightness.InputAccess
+        switch IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) {
+        case kIOHIDAccessTypeGranted: access = .granted
+        case kIOHIDAccessTypeUnknown: access = .unknown
+        default: access = .denied
+        }
+        let step = MXKeysBrightness.Preflight(secureInput: IsSecureEventInputEnabled(),
+                                              supported: MXKeysDevice.hasSupportedKeyboard(), access: access)
+        switch step {
+        case .secureInput:
+            message = "Secure Input is active. Finish the protected session and try again."
+        case .unsupportedKeyboard:
+            message = "Connect one supported Bluetooth keyboard and try again."
+        case .requestAccess, .openSettings:
+            if step == .requestAccess { _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent) }
+            showInputMonitoring = true
+            message = "Allow Input Monitoring for OpenDisplay, then retry. Relaunch if macOS asks."
+        case .ready:
+            return true
+        }
+        return false
+    }
+
     private func detail(_ error: Error) -> String {
         switch error {
         case MXKeysDevice.Failure.noSingleKeyboard:
@@ -48,7 +74,7 @@ final class MXKeysController: ObservableObject {
         case MXKeysDevice.Failure.noRunLoop:
             return "Could not start the keyboard response loop."
         case MXKeysDevice.Failure.open(let status):
-            return "Could not open MX Keys (IOKit \(hex(status)))." + accessHint(status)
+            return "Could not open the keyboard (IOKit \(hex(status)))." + accessHint(status)
         case MXKeysDevice.Failure.send(let operation, let status):
             return "Could not send HID++ request to \(operation.label) (IOKit \(hex(status)))."
                 + accessHint(status)
@@ -63,7 +89,7 @@ final class MXKeysController: ObservableObject {
         case MXKeysBrightness.Failure.verificationMismatch:
             return "The keyboard did not confirm the requested brightness mode."
         default:
-            return "Unexpected HID++ response from MX Keys."
+            return "Unexpected HID++ response from the keyboard."
         }
     }
 
@@ -108,10 +134,16 @@ struct MXKeysBrightnessView: View {
 
     var body: some View {
         if model.settings.mediaKeyInterceptionEnabled || controller.undoConnection != nil || controller.busy {
-            DisclosureGroup("Logitech MX Keys (Bluetooth)") {
+            DisclosureGroup("Keyboard brightness controls") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("For the original MX Keys with both brightness keys set to their defaults in Options+. "
-                         + "Reapply after reconnecting or restarting Options+ if needed.")
+                    Text("Optional fix for missing display brightness events. Skip it if your keys already work. "
+                         + "Currently supported: original MX Keys over Bluetooth with default Options+ assignments. "
+                         + "Direct keyboard access requires Input Monitoring.")
+                    if !MediaKeyTap.isAccessibilityTrusted {
+                        Button("Request Accessibility Access…") { MediaKeyTap.promptForAccessibility() }
+                    } else if !model.mediaKeysActive && model.settings.mediaKeyInterceptionEnabled {
+                        Text("Turn media keys off and on to restart the listener.")
+                    }
                     HStack {
                         Button("Use native brightness keys…") { confirming = true }
                             .disabled(!model.mediaKeysActive)
@@ -130,7 +162,7 @@ struct MXKeysBrightnessView: View {
                 .font(.caption)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .alert("Use native MX Keys brightness controls?", isPresented: $confirming) {
+            .alert("Use native brightness keys?", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
                 Button("Use native keys") {
                     guard model.mediaKeysActive else { return }

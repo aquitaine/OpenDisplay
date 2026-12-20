@@ -128,6 +128,17 @@ final class MXKeysBrightnessTests: XCTestCase {
         }
     }
 
+    func testInputMonitoringIsRequestedOnlyForUnknownAccessOnSupportedHardware() {
+        typealias Check = MXKeysBrightness.Preflight
+        XCTAssertEqual(Check(secureInput: false, supported: true, access: .unknown), .requestAccess)
+        XCTAssertEqual(Check(secureInput: false, supported: true, access: .denied), .openSettings)
+        XCTAssertEqual(Check(secureInput: false, supported: true, access: .granted), .ready)
+        for access in [MXKeysBrightness.InputAccess.unknown, .denied, .granted] {
+            XCTAssertEqual(Check(secureInput: false, supported: false, access: access), .unsupportedKeyboard)
+            XCTAssertEqual(Check(secureInput: true, supported: true, access: access), .secureInput)
+        }
+    }
+
     func testSecureInputTakesPrecedenceOverPermissionHints() {
         for granted in [false, true] {
             XCTAssertEqual(MXKeysBrightness.AccessHint(secureInput: true, listenAccessGranted: granted), .secureInput)

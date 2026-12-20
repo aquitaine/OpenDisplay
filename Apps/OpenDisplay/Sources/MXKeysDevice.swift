@@ -27,12 +27,22 @@ enum MXKeysDevice {
         }
     }
 
-    private static func perform(undoConnection: UInt64?) throws -> Result {
+    static func hasSupportedKeyboard() -> Bool {
+        let manager = matchingManager()
+        return (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>)?.count == 1
+    }
+
+    private static func matchingManager() -> IOHIDManager {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, 0)
         let match: [String: Any] = [
             kIOHIDVendorIDKey: 0x046D, kIOHIDProductIDKey: 0xB35B, kIOHIDTransportKey: "Bluetooth Low Energy"
         ]
         IOHIDManagerSetDeviceMatching(manager, match as CFDictionary)
+        return manager
+    }
+
+    private static func perform(undoConnection: UInt64?) throws -> Result {
+        let manager = matchingManager()
         guard let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>,
               devices.count == 1, let device = devices.first else { throw Failure.noSingleKeyboard }
         var connection: UInt64 = 0

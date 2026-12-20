@@ -26,6 +26,26 @@ public enum MXKeysBrightness {
         }
     }
 
+    public enum InputAccess: Sendable { case granted, denied, unknown }
+
+    public enum Preflight: Equatable, Sendable {
+        case secureInput, unsupportedKeyboard, requestAccess, openSettings, ready
+
+        public init(secureInput: Bool, supported: Bool, access: InputAccess) {
+            if secureInput {
+                self = .secureInput
+            } else if !supported {
+                self = .unsupportedKeyboard
+            } else {
+                switch access {
+                case .unknown: self = .requestAccess
+                case .denied: self = .openSettings
+                case .granted: self = .ready
+                }
+            }
+        }
+    }
+
     public enum Operation: Equatable, Sendable {
         case discover
         case read(UInt8)

@@ -162,10 +162,10 @@ Then click the display glyph in the menu bar. Two optional one-time steps:
   (**Media keys** section). macOS will ask once for the **Accessibility** permission
   (needed to capture the keys); the feature arms itself the moment you grant it — no
   relaunch needed.
-  - **Logitech MX Keys over Bluetooth** (full build, original model `046D:B35B`).
+  - **Keyboard brightness controls** (full build, original Logitech MX Keys over Bluetooth `046D:B35B`).
     If the slider works but the brightness keys stop working while Logi Options+ runs,
     leave both keys on their default brightness actions. In *Health & Recovery → Media
-    keys → Logitech MX Keys*, choose **Use native brightness keys**. This temporarily
+    keys → Keyboard brightness controls*, choose **Use native brightness keys**. This temporarily
     lets the keyboard send standard brightness events for those two keys. OpenDisplay
     cannot detect custom Options+ actions and this will bypass them.
     Use **Undo** on the same connection before quitting, or restart Options+ to reapply
@@ -173,7 +173,9 @@ Then click the display glyph in the menu bar. Two optional one-time steps:
     restarting Options+. If the keyboard is unavailable, wake it, leave any secure input
     field and try again. If the keys already work, skip this step.
     Accessibility lets OpenDisplay handle media keys. The optional HID++ action can
-    also require Input Monitoring. If macOS refuses access, follow the hint under the
+    also require Input Monitoring. After confirmation, OpenDisplay checks Secure Input,
+    keyboard compatibility and access. It requests undecided access once per user action.
+    After granting permission, retry explicitly. If denied, use the Settings link under the
     button. If Secure Input is active, finish the protected session before retrying.
     OpenDisplay does not turn off Secure Input or request access in the background.
     If both keys are already native, the action sends no routing changes.
