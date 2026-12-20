@@ -5,6 +5,12 @@ All notable changes to OpenDisplay are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). OpenDisplay is pre-1.0 (0.x); anything may
 change until 1.0.
 
+## [Unreleased]
+
+### Fixed
+- **Media keys status.** Settings now checks whether the macOS event tap is enabled
+  before reporting that media keys are active, even when Accessibility is granted.
+
 ## [0.11.9] — 2026-12-09
 
 ### Fixed

@@ -4637,9 +4637,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Whether the media-key tap is currently capturing keys (true only with the toggle on AND the
-    /// Accessibility grant present). Drives the Settings status row.
-    var mediaKeysActive: Bool { mediaKeyTap != nil && MediaKeyTap.isAccessibilityTrusted }
+    /// Accessibility alone does not guarantee that the session tap started.
+    var mediaKeysActive: Bool { mediaKeyTap?.isEnabled == true && MediaKeyTap.isAccessibilityTrusted }
 
     /// Toggle media-key interception (Batch-3 #3). Persists; prompts for Accessibility when enabling
     /// without the grant; reconciles the tap.
