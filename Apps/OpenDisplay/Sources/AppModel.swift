@@ -3360,7 +3360,7 @@ final class AppModel: ObservableObject {
             displayClass: observation.displayClass)
         // Resolve while the display is still online; logical disconnect can leave its HAL
         // audio device present even after the display disappears from the topology.
-        let disconnectedAudio = monitorAudio.enabled && audioOutputDisplayID() == observation.recordID
+        let disconnectedAudio = monitorAudio.managesCurrentOutput && audioOutputDisplayID() == observation.recordID
             ? AudioOutputInfo.currentDefaultOutput() : nil
         if let disconnectedAudio {
             monitorAudio.quiesceForDisplayDisconnect(output: disconnectedAudio, displayID: observation.recordID.rawValue)

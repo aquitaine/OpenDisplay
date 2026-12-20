@@ -20,8 +20,9 @@ struct MonitorAudioAttachPolicy {
     mutating func update(previous: Set<String>, available: Set<String>, preferred: String?,
                          currentUID: String?, currentIsBuiltIn: Bool, now: TimeInterval) -> String? {
         let arrivals = available.subtracting(previous)
-        if let preferred, arrivals.contains(preferred) { pendingUID = preferred; detectedAt = now }
-        else if arrivals.count == 1 { pendingUID = arrivals.first; detectedAt = now }
+        guard let preferred, !preferred.isEmpty else { pendingUID = nil; return nil }
+        if pendingUID != preferred { pendingUID = nil }
+        if arrivals.contains(preferred) { pendingUID = preferred; detectedAt = now }
         guard let pendingUID else { return nil }
         guard available.contains(pendingUID) else { self.pendingUID = nil; return nil }
         if currentUID == pendingUID { self.pendingUID = nil; return nil }
@@ -65,6 +66,7 @@ final class MonitorAudioController: ObservableObject {
     @Published var fallbackEnabled = UserDefaults.standard.bool(forKey: "MonitorAudioSpeakerFallback") {
         didSet { UserDefaults.standard.set(fallbackEnabled, forKey: "MonitorAudioSpeakerFallback") }
     }
+    private let preferences: UserDefaults
     private let enabledKey = "MonitorAudioEnabled"
     private let deviceKey = "MonitorAudioDeviceUID"
     private let levelKey = "MonitorAudioLevel"
@@ -76,7 +78,6 @@ final class MonitorAudioController: ObservableObject {
     private var logicalOutput: AudioOutputInfo.Snapshot?
     private var attachPolicy = MonitorAudioAttachPolicy()
     private var previousMonitorUIDs: Set<String> = []
-    private var preferredMonitorUID: String?
     private var processor: MonitorAudioProcessor?
     private var selected: AudioOutputInfo.Snapshot?
     private var lastExternal: AudioOutputInfo.Snapshot?
@@ -91,30 +92,39 @@ final class MonitorAudioController: ObservableObject {
     private var speakerReturnUID: String?
     private var speakerReturnDeadline: TimeInterval?
 
-    init() {
-        if UserDefaults.standard.bool(forKey: enabledKey),
-           let uid = UserDefaults.standard.string(forKey: deviceKey), !uid.isEmpty {
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        if preferences.bool(forKey: enabledKey),
+           let uid = preferences.string(forKey: deviceKey), !uid.isEmpty {
             restoredUID = uid
             enabled = true
-            let savedLevel = UserDefaults.standard.object(forKey: levelKey) as? Float ?? 0
+            let savedLevel = preferences.object(forKey: levelKey) as? Float ?? 0
             level = savedLevel.isFinite ? min(1, max(0, savedLevel)) : 0
             status = "Waiting for the previously selected monitor to resume software volume."
         }
+        if enabled { startObserving() }
+    }
+
+    var isMonitoringAudio: Bool { timer != nil || routeListener != nil || wakeObserver != nil }
+
+    /// Observers exist only while this feature has an explicit, active opt-in.
+    private func startObserving() {
+        guard enabled, timer == nil else { return }
         previousMonitorUIDs = Set(AudioOutputInfo.devices().compactMap { AudioOutputInfo.snapshot($0) }
             .filter { $0.transport == .hdmi || $0.transport == .displayPort }.map(\.uid))
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkRoute() }
         }
         self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor in self?.checkRoute() }
         }
-        routeListener = listener
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
-        // Continue recovery while a menu or slider is tracking the pointer.
-        RunLoop.main.add(timer, forMode: .common)
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener) == noErr {
+            routeListener = listener
+        }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
@@ -126,10 +136,25 @@ final class MonitorAudioController: ObservableObject {
             }
     }
 
+    private func stopObserving() {
+        timer?.invalidate()
+        timer = nil
+        if let listener = routeListener {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+            routeListener = nil
+        }
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        wakeObserver = nil
+        previousMonitorUIDs.removeAll()
+        attachPolicy = MonitorAudioAttachPolicy()
+    }
+
     func setEnabled(_ value: Bool) {
         if !value {
-            UserDefaults.standard.set(false, forKey: enabledKey)
-            UserDefaults.standard.removeObject(forKey: deviceKey)
+            preferences.set(false, forKey: enabledKey)
+            preferences.removeObject(forKey: deviceKey)
             restoredUID = nil
         }
         stop()
@@ -153,10 +178,11 @@ final class MonitorAudioController: ObservableObject {
             level = 1
             priorMuteLevel = 1
             enabled = true
-            UserDefaults.standard.set(true, forKey: enabledKey)
-            UserDefaults.standard.set(output.uid, forKey: deviceKey)
-            UserDefaults.standard.set(level, forKey: levelKey)
+            preferences.set(true, forKey: enabledKey)
+            preferences.set(output.uid, forKey: deviceKey)
+            preferences.set(level, forKey: levelKey)
             restoredUID = output.uid
+            startObserving()
             active = true
             managedWasAvailable = true
             startedAt = ProcessInfo.processInfo.systemUptime
@@ -167,9 +193,11 @@ final class MonitorAudioController: ObservableObject {
     }
 
     func stop() {
+        // Clear the opt-in first so already-enqueued callbacks cannot touch CoreAudio.
+        enabled = false
+        stopObserving()
         suspend()
         selected = nil
-        enabled = false
         recovery = MonitorAudioRecoveryPolicy()
         speakerReturnUID = nil
         speakerReturnDeadline = nil
@@ -181,7 +209,7 @@ final class MonitorAudioController: ObservableObject {
 
     /// Immediately silence the managed render path; display lifecycle must never wait for audio.
     func quiesceForDisplayDisconnect(output: AudioOutputInfo.Snapshot, displayID: String) {
-        guard enabled else { return }
+        guard enabled, output.uid == restoredUID else { return }
         logicalDisplayID = displayID
         logicalOutput = output
         reconnectRequested = false
@@ -190,7 +218,7 @@ final class MonitorAudioController: ObservableObject {
 
     /// Audio cleanup follows the display decision and never changes the display outcome.
     func completeDisplayDisconnect(output: AudioOutputInfo.Snapshot, displayID: String, committed: Bool) async {
-        guard enabled, logicalDisplayID == displayID else { return }
+        guard enabled, output.uid == restoredUID, logicalDisplayID == displayID else { return }
         suspend()
         guard committed else {
             logicalDisplayID = nil
@@ -214,7 +242,8 @@ final class MonitorAudioController: ObservableObject {
     }
 
     func logicalDisplayReconnected(displayID: String) async {
-        guard enabled, logicalDisplayID == displayID, let saved = logicalOutput, !reconnecting else { return }
+        guard enabled, logicalDisplayID == displayID, let saved = logicalOutput,
+              saved.uid == restoredUID, !reconnecting else { return }
         reconnectRequested = true
         reconnecting = true
         defer { reconnecting = false; reconnectRetryAt = ProcessInfo.processInfo.systemUptime + 2 }
@@ -290,7 +319,7 @@ final class MonitorAudioController: ObservableObject {
     func setLevel(_ value: Float) {
         guard enabled, value.isFinite else { return }
         level = min(1, max(0, value))
-        UserDefaults.standard.set(level, forKey: levelKey)
+        preferences.set(level, forKey: levelKey)
         processor?.setGain(level)
         // Sliders and keys share recovery, including after the automatic retry budget is exhausted.
         checkRoute(userInitiated: true)
@@ -311,19 +340,18 @@ final class MonitorAudioController: ObservableObject {
     }
 
     private func checkRoute(userInitiated: Bool = false) {
+        guard enabled else { return }
         let current = AudioOutputInfo.currentDefaultOutput()
         let devices = AudioOutputInfo.devices()
         let monitors = devices.compactMap { AudioOutputInfo.snapshot($0) }
             .filter { $0.transport == .hdmi || $0.transport == .displayPort }
         let availableUIDs = Set(monitors.map(\.uid))
-        if let current, current.transport == .hdmi || current.transport == .displayPort {
-            preferredMonitorUID = current.uid
-        }
         if enabled, logicalDisplayID == nil,
            let uid = attachPolicy.update(previous: previousMonitorUIDs, available: availableUIDs,
-                preferred: preferredMonitorUID, currentUID: current?.uid,
+                preferred: restoredUID, currentUID: current?.uid,
                 currentIsBuiltIn: current?.id == AudioOutputInfo.builtInSpeakers() && current != nil,
                 now: ProcessInfo.processInfo.systemUptime),
+           uid == restoredUID,
            let endpoint = monitors.first(where: { $0.uid == uid }),
            let actual = AudioOutputInfo.currentDefaultOutput(), actual.id == AudioOutputInfo.builtInSpeakers(),
            AudioOutputInfo.selectOutput(endpoint.id) {
@@ -341,7 +369,8 @@ final class MonitorAudioController: ObservableObject {
             }
             lastExternal = nil
         }
-        if let current, current.transport == .hdmi || current.transport == .displayPort {
+        if let current, current.uid == restoredUID,
+           current.transport == .hdmi || current.transport == .displayPort {
             lastExternal = current
         } else if current != nil { lastExternal = nil }
         if let id = logicalDisplayID {

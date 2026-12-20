@@ -22,8 +22,11 @@ invalid or retired output. The selected monitor and gain survive a route change.
 
 With software volume disabled, audio routing is left to macOS. While enabled,
 a disappearing monitor can fall back to built-in speakers if that preference
-is selected. A returning monitor is selected only when the expected built-in
-route remains selected; another chosen output is preserved. Device identity can
+is selected. Only the saved monitor UID can be automatically selected on
+reconnect, and only while the expected built-in route remains selected; another
+chosen output is preserved. The polling timer and Core Audio / wake observers
+are registered only while software volume is enabled, including restored opt-in;
+disabling it unregisters them. Device identity can
 be ambiguous, and localized built-in speaker names may prevent fallback.
 
 Display recovery takes priority over audio: a logical disconnect silences the
@@ -38,7 +41,7 @@ Restoring an unprocessed audio path can return hardware output to full volume.
 ## Validation and open questions
 
 The audio smoke suite tests PCM layouts, ramping, gain, invalid buffers, idle and
-stale callbacks, route policy and recovery. Hardware tests are still needed for
+stale callbacks, saved-monitor-only routing, monitoring lifecycle and recovery. Hardware tests are still needed for
 unplug/replug, logical disconnect/reconnect, sleep/wake, denied permissions,
 playback during recovery, two simultaneous monitors and speaker fallback. The
 user reports the feature works on their own setup. Earlier repeated audio on
