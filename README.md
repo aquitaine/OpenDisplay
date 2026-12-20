@@ -171,7 +171,13 @@ Then click the display glyph in the menu bar. Two optional one-time steps:
     Use **Undo** on the same connection before quitting, or restart Options+ to reapply
     its settings. You may need to repeat the action after reconnecting the keyboard or
     restarting Options+. If the keyboard is unavailable, wake it, leave any secure input
-    field and try again. If the keys already work, skip this step. For a failed attempt,
+    field and try again. If the keys already work, skip this step.
+    Accessibility lets OpenDisplay handle media keys. The optional HID++ action can
+    also require Input Monitoring. If macOS refuses access, follow the hint under the
+    button. If Secure Input is active, finish the protected session before retrying.
+    OpenDisplay does not turn off Secure Input or request access in the background.
+    If both keys are already native, the action sends no routing changes.
+    For a failed attempt,
     copy the message below the button, including the operation, IOKit or HID++ code
     if present, and any rollback result. No keyboard input or device IDs are logged.
 - **Start at login** — turn on **Launch at login** in *Settings → Health & Recovery →

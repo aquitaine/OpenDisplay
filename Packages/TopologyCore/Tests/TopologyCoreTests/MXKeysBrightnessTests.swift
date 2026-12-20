@@ -128,6 +128,25 @@ final class MXKeysBrightnessTests: XCTestCase {
         }
     }
 
+    func testSecureInputTakesPrecedenceOverPermissionHints() {
+        for granted in [false, true] {
+            XCTAssertEqual(MXKeysBrightness.AccessHint(secureInput: true, listenAccessGranted: granted), .secureInput)
+        }
+    }
+
+    func testOnlySuggestInputMonitoringWhenAccessIsNotGranted() {
+        XCTAssertEqual(MXKeysBrightness.AccessHint(secureInput: false, listenAccessGranted: false),
+                       .checkInputMonitoring)
+        XCTAssertEqual(MXKeysBrightness.AccessHint(secureInput: false, listenAccessGranted: true), .retry)
+    }
+
+    func testAlreadyNativeDoesNotWriteOrOfferAnUndo() throws {
+        let keyboard = Keyboard()
+        keyboard.flags = [199: 0, 200: 0]
+        XCTAssertFalse(try MXKeysBrightness.setRoute(.native, exchange: keyboard.exchange))
+        XCTAssertTrue(keyboard.writes.isEmpty)
+    }
+
     func testErrorReportMustBelongToOutstandingRequest() {
         let request: [UInt8] = [17, 255, 8, 0x2D, 0, 199] + Array(repeating: 0, count: 14)
         let reply: [UInt8] = [17, 255, 255, 8, 0x2D, 7] + Array(repeating: 0, count: 14)

@@ -11,6 +11,21 @@ public enum MXKeysBrightness {
         case unverified(any Error)
     }
 
+    /// A failed HID operation is not evidence that the user denied Input Monitoring.
+    public enum AccessHint: Equatable, Sendable {
+        case secureInput
+        case checkInputMonitoring
+        case retry
+
+        public init(secureInput: Bool, listenAccessGranted: Bool) {
+            if secureInput {
+                self = .secureInput
+            } else {
+                self = listenAccessGranted ? .retry : .checkInputMonitoring
+            }
+        }
+    }
+
     public enum Operation: Equatable, Sendable {
         case discover
         case read(UInt8)
