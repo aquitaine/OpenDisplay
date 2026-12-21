@@ -552,6 +552,8 @@ private struct HealthSection: View {
                 }
 
                 #if !PUBLIC_API_ONLY
+                MXKeysBrightnessView(controller: model.mxKeys)
+
                 Divider()
 
                 HStack(spacing: 8) {
