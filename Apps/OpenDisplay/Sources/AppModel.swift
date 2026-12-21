@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import AutomationSchema
 import CoreGraphicsProvider
 import DisplayDomain
@@ -322,6 +323,8 @@ final class AppModel: ObservableObject {
     private let osdHUD = OSDHUDController()
     /// Active media-key event tap (Batch-3 #3) when interception is on AND Accessibility is granted.
     private var mediaKeyTap: MediaKeyTap?
+    let monitorAudio = MonitorAudioController()
+    private var monitorAudioChanges: AnyCancellable?
     /// Re-arms the media-key tap once the Accessibility grant lands. TCC has no notification API, so
     /// without this poll the user must relaunch the app after granting — the #1 "keys don't work" trap.
     private var mediaKeyTapRetry: Task<Void, Never>?
@@ -406,6 +409,10 @@ final class AppModel: ObservableObject {
         // Register the configurable global hotkeys (Batch-2 #4). Reconnect-All is always-available
         // (recovery hierarchy step 3) and reachable even when the menu bar isn't; the rest are unbound
         // by default. A chord that can't be claimed is simply skipped (menu-bar item remains).
+        // Forward the nested controller's level/route updates to menu and settings bindings.
+        monitorAudioChanges = monitorAudio.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         registerHotkeys()
         observeSleepAndWake()  // re-assert what the user turned off once macOS has woken the desk
         observeSessionSwitching()  // Issue #50: stand down while another user has the console
@@ -474,6 +481,7 @@ final class AppModel: ObservableObject {
                 self?.xdrPowerMonitor.stop()
                 self?.mediaKeyTapRetry?.cancel()
                 self?.mediaKeyTap?.stop()
+                self?.monitorAudio.stop()
                 self?.layoutProtectionRecheck.cancel()
                 self?.activeSurfaceRecheck.cancel()
                 self?.offlineIntentRecheck.cancel()
@@ -1881,7 +1889,12 @@ final class AppModel: ObservableObject {
 
     /// Cached level (0...1) of a DDC hardware control, or nil if the display doesn't report it.
     func ddcControl(_ control: HardwareControl, for observation: DisplayObservation) -> Float? {
-        ddcControlLevel[observation.recordID]?[control.vcp]
+        if control == .volume, softwareAudioTargets(observation) { return monitorAudio.level }
+        return ddcControlLevel[observation.recordID]?[control.vcp]
+    }
+
+    private func softwareAudioTargets(_ observation: DisplayObservation) -> Bool {
+        monitorAudio.managesCurrentOutput && audioOutputDisplayID() == observation.recordID
     }
 
     /// Forgets the DDC negative-probe cache for one display (or all). Called when the world may have
@@ -1967,6 +1980,11 @@ final class AppModel: ObservableObject {
     /// on a group's behalf, so it doesn't mirror straight back (Issue #39).
     func setHardwareControl(_ control: HardwareControl, _ value: Float,
                             for observation: DisplayObservation, isGroupSync: Bool = false) {
+        if control == .volume, softwareAudioTargets(observation) {
+            monitorAudio.setLevel(value)
+            presentOSD(kind: .volume, value: monitorAudio.level, for: observation)
+            return
+        }
         #if !PUBLIC_API_ONLY
         guard observation.displayClass != .builtIn else { return }
         let id = observation.recordID
@@ -3423,6 +3441,13 @@ final class AppModel: ObservableObject {
             cgID: observation.cgDisplayID ?? 0,
             name: displayName(for: observation),
             displayClass: observation.displayClass)
+        // Resolve while the display is still online; logical disconnect can leave its HAL
+        // audio device present even after the display disappears from the topology.
+        let disconnectedAudio = monitorAudio.managesCurrentOutput && audioOutputDisplayID() == observation.recordID
+            ? AudioOutputInfo.currentDefaultOutput() : nil
+        if let disconnectedAudio {
+            monitorAudio.quiesceForDisplayDisconnect(output: disconnectedAudio, displayID: observation.recordID.rawValue)
+        }
         backUpWindowServerConfig(before: offline.name)
         let result = try? await coordinator.disconnect(
             observation.recordID,
@@ -3433,6 +3458,13 @@ final class AppModel: ObservableObject {
             managedOffline.removeAll { $0.recordID == offline.recordID }
             managedOffline.append(offline)
             persistManagedOffline()
+        }
+        if let disconnectedAudio {
+            let controller = monitorAudio
+            Task { @MainActor in
+                await controller.completeDisplayDisconnect(output: disconnectedAudio,
+                    displayID: observation.recordID.rawValue, committed: committed)
+            }
         }
         await refresh()
         logDisplayEvent("disconnect:\(committed ? "committed" : "failed") \(offline.name)")
@@ -3481,6 +3513,10 @@ final class AppModel: ObservableObject {
         }
         guard forgettingIntent else {
             await refresh()
+            if displays.contains(where: { $0.recordID == offline.recordID && $0.isActive }) {
+                let controller = monitorAudio
+                Task { @MainActor in await controller.logicalDisplayReconnected(displayID: offline.recordID.rawValue) }
+            }
             return true
         }
         guard await verifyReconnect(of: offline) else {
@@ -3490,6 +3526,8 @@ final class AppModel: ObservableObject {
         }
         managedOffline.removeAll { $0.recordID == offline.recordID }
         persistManagedOffline()
+        let controller = monitorAudio
+        Task { @MainActor in await controller.logicalDisplayReconnected(displayID: offline.recordID.rawValue) }
         logDisplayEvent("reconnect:lit \(offline.name)")
         return true
     }
@@ -4475,7 +4513,7 @@ final class AppModel: ObservableObject {
     /// True if `combo` is already claimed by any registered hotkey (fixed action or input-switch)
     /// other than `excludingInputSwitchID` — the settings UI's pre-save conflict check.
     func inputSwitchHotkeyConflicts(_ combo: KeyBinding, excludingInputSwitchID: String?) -> Bool {
-        settings.hotkeyShortcuts.inputSwitchBindingConflicts(combo, excludingInputSwitchID: excludingInputSwitchID)
+        settings.hotkeyShortcuts.mergedWithDefaults().inputSwitchBindingConflicts(combo, excludingInputSwitchID: excludingInputSwitchID)
     }
 
     /// Makes the next active display the main display (wraps around).
@@ -4529,6 +4567,13 @@ final class AppModel: ObservableObject {
     /// others (e.g. volume on the built-in) pass through to macOS.
     @discardableResult
     func handleMediaKey(_ action: MediaKeyAction, fineStep: Bool) -> Bool {
+        if monitorAudio.handle(action, fineStep: fineStep) {
+            let audioID = audioOutputDisplayID()
+            if let display = displays.first(where: { $0.recordID == audioID }) ?? displays.first(where: { $0.isMain }) {
+                presentOSD(kind: .volume, value: monitorAudio.level, for: display, source: "keys")
+            }
+            return true
+        }
         // Volume/mute follow the system's default audio output (resolved at keypress); brightness
         // follows the configured target mode and ignores this.
         let audioTarget = action.isVolume ? audioOutputDisplayID() : nil
@@ -4639,6 +4684,11 @@ final class AppModel: ObservableObject {
 
     /// Accessibility alone does not guarantee that the session tap started.
     var mediaKeysActive: Bool { mediaKeyTap?.isEnabled == true && MediaKeyTap.isAccessibilityTrusted }
+
+    func setSoftwareMonitorAudioEnabled(_ enabled: Bool) {
+        monitorAudio.setEnabled(enabled)
+        if monitorAudio.enabled { setMediaKeyInterceptionEnabled(true) }
+    }
 
     /// Toggle media-key interception (Batch-3 #3). Persists; prompts for Accessibility when enabling
     /// without the grant; reconciles the tap.
