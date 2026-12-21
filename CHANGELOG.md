@@ -5,11 +5,13 @@ All notable changes to OpenDisplay are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). OpenDisplay is pre-1.0 (0.x); anything may
 change until 1.0.
 
-## [Unreleased]
+## [0.11.10] — 2026-12-22
 
 ### Fixed
-- **Media keys status.** Settings now checks whether the macOS event tap is enabled
-  before reporting that media keys are active, even when Accessibility is granted.
+- **Settings said media keys were active when they weren't ([#54](https://github.com/aquitaine/OpenDisplay/issues/54), [#59](https://github.com/aquitaine/OpenDisplay/pull/59)).**
+  Settings reported the media key listener as active whenever Accessibility was granted, even
+  if macOS had turned the listener off. It now checks the listener itself, and if it's off,
+  says so and suggests turning media keys off and on again. Thanks to @MNeroba.
 
 ## [0.11.9] — 2026-12-09
 
