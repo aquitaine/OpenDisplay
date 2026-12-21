@@ -101,6 +101,18 @@ no Dock icon.
   built-in panel, and independent recovery (menu, a global hotkey, and a separate rescue app).
 - **Scenes** — save a display arrangement and re-apply it later.
 - **Black Out** and **software dimming** on any display.
+- In the full build, **Auto** keeps normal DDC discovery and software fallback on
+  third-party external displays, including in HDR. Select **macOS** to use the system
+  brightness slider when available. Check for a visible change on the monitor, since
+  macOS can report the requested value even when the backlight stays unchanged.
+  The selection is saved per display. If a monitor ignores hardware brightness changes,
+  select **Software** under **Brightness control** in its display settings. The menu,
+  settings and brightness keys then share the Software dimming level. Volume and input
+  stay on DDC. The choice persists per display, but the dim level resets on quit.
+  At 100%, Software applies no additional dimming. It cannot raise the monitor's
+  hardware brightness or boost SDR content in HDR mode. If the desktop still looks
+  dim, compare the same window with OpenDisplay closed and HDR unchanged.
+  Returning to **Auto** may remove dimming when hardware control is detected.
 - **Input-switch hotkeys** — bind a global chord to "this monitor, that input" and jump a
   KVM-shared display to your Mac without touching its buttons; bindings follow the physical
   monitor (EDID identity), not the port, and confirm on-screen.

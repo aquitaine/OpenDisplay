@@ -366,6 +366,9 @@ private struct ControlsCard: View {
                 }
             }
             if model.ddcWriteWasIgnored(0x10, for: display) { ignoredCaption(Self.ignoredNote) }
+            #if !PUBLIC_API_ONLY
+            BrightnessControlPicker(display: display)
+            #endif
             ODDivider()
             let controls = HardwareControl.allCases.filter { model.ddcControl($0, for: display) != nil }
             if controls.isEmpty {

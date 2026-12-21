@@ -96,3 +96,29 @@ final class DimmingTests: XCTestCase {
                        DimmingComposer.split(method: .combined, level: 0))
     }
 }
+
+final class SoftwareBrightnessOverrideTests: XCTestCase {
+    func testOverrideSurvivesReloadAndCanReturnToAutoIndependently() {
+        var overrides = SoftwareBrightnessOverrides(savedIDs: [])
+        XCTAssertFalse(overrides.applies(to: "acer", isBuiltIn: false))
+        overrides.set(true, for: "acer")
+        overrides.set(true, for: "acer")
+        XCTAssertEqual(overrides.savedIDs, ["acer"])
+        var restored = SoftwareBrightnessOverrides(savedIDs: overrides.savedIDs)
+        XCTAssertTrue(restored.applies(to: "acer", isBuiltIn: false))
+        XCTAssertFalse(restored.applies(to: "acer", isBuiltIn: true))
+        XCTAssertFalse(restored.applies(to: "dell", isBuiltIn: false))
+        restored.set(true, for: "dell")
+        restored.set(false, for: "acer")
+        XCTAssertEqual(restored.savedIDs, ["dell"])
+    }
+
+    func testOnlyGammaLimitsTheSliderToTheGammaFloor() {
+        for method in DimmingMethod.allCases {
+            XCTAssertEqual(SoftwareBrightnessOverrides.level(0, method: method),
+                           method == .gamma ? DimmingComposer.gammaFloor : 0)
+            XCTAssertEqual(SoftwareBrightnessOverrides.level(0.6, method: method), 0.6)
+            XCTAssertEqual(SoftwareBrightnessOverrides.level(1.2, method: method), 1)
+        }
+    }
+}

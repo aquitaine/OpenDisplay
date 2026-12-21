@@ -55,3 +55,27 @@ public enum DimmingComposer {
         }
     }
 }
+
+/// Only explicit external-display overrides persist. Auto never learns from DDC failures.
+public struct SoftwareBrightnessOverrides: Sendable {
+    private var ids: Set<String>
+
+    public init(savedIDs: [String]) {
+        ids = Set(savedIDs)
+    }
+
+    public var savedIDs: [String] { ids.sorted() }
+
+    public func applies(to id: String, isBuiltIn: Bool) -> Bool {
+        !isBuiltIn && ids.contains(id)
+    }
+
+    public mutating func set(_ enabled: Bool, for id: String) {
+        if enabled { ids.insert(id) } else { ids.remove(id) }
+    }
+
+    /// The primary slider and the dimming slider share one level.
+    public static func level(_ value: Float, method: DimmingMethod) -> Float {
+        min(1, max(method == .gamma ? DimmingComposer.gammaFloor : 0, value))
+    }
+}
